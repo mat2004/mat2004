@@ -67,7 +67,10 @@
     shieldPause: 2.5,      // shield: the chain stops this long when it would have caught you
     factoryTime: 8, factoryMult: 2,  // factory: dominoes are made this much faster, walking or standing
     chunk: 1000,           // the endless floor is filled with pickups one square of this size at a time
-    crateChance: 0.45,     // chance a square holds a crate
+    cratesPerChunk: [1, 2], // crates in each square
+    boostChance: 0.8,      // chance a square holds a boost pad
+    boostTime: 0.8, boostMult: 3.2, // a boost pad launches you: up to 3.2x speed, easing off over 0.8 s, dominoes free
+    prune: 3,              // the floor more than this many squares from the camera is forgotten (and made anew if you come back)
     powerChance: 0.18,     // chance a square holds a power-up
     coinLines: [1, 2],     // lines of coins in each square
     coinsPerLine: [5, 9],
@@ -107,6 +110,12 @@
     shield: { color: DOMINO_COLORS[5], name: 'SHIELD', desc: 'Survives one catch' },
     factory: { color: DOMINO_COLORS[1], name: 'FACTORY', desc: 'Dominoes are made twice as fast' },
   };
+  const BOOST = DOMINO_COLORS[6];
+  const ROOFS = [
+    { base: '#e2574c', dark: '#b13d36' }, { base: '#4f8fe0', dark: '#3a6db0' }, { base: '#f2a33a', dark: '#c27a1f' },
+    { base: '#3fb58a', dark: '#2a8a66' }, { base: '#9b6ee0', dark: '#7450b3' },
+  ];
+  const FLOWERS = ['#ffffff', '#ffb3c7', '#ffe88f', '#bea9ff'];
 
   // ------------------------------------------------------------------ save (one player, on this device)
   const SAVE_KEY = 'knockoff.save.v1';
@@ -196,6 +205,7 @@
       perk() { if (ok()) arp([1047, 1319, 1568], 0.08, 0.3, 0.1, 'sine'); },
       mission() { if (ok()) arp([659, 784, 988, 1319, 1568], 0.07, 0.22, 0.11, 'triangle'); },
       buy() { if (!ok()) return; burst(now(), 0.06, 2500, 2, 0.4); arp([784, 988, 1319], 0.06, 0.12, 0.12, 'triangle'); },
+      boost() { if (!ok()) return; const t = now(); burst(t, 0.35, 1400, 0.7, 0.5); tone(t, 0.3, 180, 900, 0.1, 'sawtooth'); },
       click() { if (ok()) tone(now(), 0.04, 900, 700, 0.06, 'triangle'); },
       deny() { if (ok()) tone(now(), 0.14, 220, 150, 0.1, 'square'); },
       warn() { if (!ok()) return; const t = now(); tone(t, 0.12, 330, 300, 0.12, 'square'); tone(t + 0.13, 0.16, 247, 220, 0.12, 'square'); },
@@ -257,6 +267,8 @@
     mods: null,             // this run's modifiers (upgrades + runner + perks), see data.js
     run: null,              // this run's numbers: laid (the score), coins, crates, ...
     items: [], coins: [], chunks: new Set(),
+    solids: [], decor: [], decorChunks: new Set(), pruneT: 0, // houses, trees, rocks / flowers, grass, pebbles
+    launch: null,           // a boost pad's launch while it lasts
     sprint: 0, slow: 0, shield: false, factory: 0,
     rush: 0, rushT: 0,      // Domino Rush meter (0..1) and time left while it's on
     perkLevels: {}, nextPerkAt: 0, choosing: null,
@@ -298,8 +310,9 @@
       player: { x: 0, y: 0, fx: 0, fy: -1, moving: false, walk: 0, dead: false, speedMult: 1 },
       cam: { x: 0, y: -40 }, camZoom: 1,
       mods, stock: TUNE.startStock + mods.startStock, genProg: 0, tethered: false,
-      run: { laid: 0, coins: 0, crates: 0, bigCrates: 0, powers: 0, rushes: 0, perks: 0 },
+      run: { laid: 0, coins: 0, crates: 0, bigCrates: 0, powers: 0, rushes: 0, perks: 0, boosts: 0 },
       items: [], coins: [], chunks: new Set(), sprint: 0, slow: 0, shield: mods.shield, factory: 0,
+      solids: [], decor: [], decorChunks: new Set(), pruneT: 0, launch: null,
       rush: 0, rushT: 0, perkLevels: {}, nextPerkAt: TUNE.perkFirst, choosing: null,
       particles: [], texts: [], banner: null, hint: null,
       t: 0, nextFaster: 1.5, timeScale: 1, deadT: 0, final: null, newBest: false, adUsed: false,
@@ -469,7 +482,7 @@
       const last = lastDom();
       const dx = p.x - last.x, dy = p.y - last.y, d = Math.hypot(dx, dy);
       if (d < SP) return;
-      let free = G.sprint > 0 || G.rushT > 0 || demo();
+      let free = G.sprint > 0 || G.rushT > 0 || !!G.launch || demo();
       if (!free && G.mods.freeEvery && (G.run.laid + 1) % G.mods.freeEvery === 0) free = true; // Thrifty perk
       if (!free && G.stock < 1) {
         const k = (SP - 0.01) / d;
@@ -569,18 +582,117 @@
     endRun();
   }
 
-  // ------------------------------------------------------------------ pickups on the endless floor
-  function ensureItems() {
+  // ------------------------------------------------------------------ the endless floor
+  // It's filled one square (TUNE.chunk) at a time around the camera: scenery first, then pickups.
+  // `full` is false behind the menus, where only flowers, grass and pebbles are added.
+  function ensureWorld(full) {
     const S = TUNE.chunk, cx = Math.floor(G.cam.x / S), cy = Math.floor(G.cam.y / S);
     for (let i = cx - 2; i <= cx + 2; i++) {
       for (let j = cy - 2; j <= cy + 2; j++) {
         const key = i + ',' + j;
-        if (G.chunks.has(key)) continue;
+        if (!G.decorChunks.has(key)) { G.decorChunks.add(key); addDecor(i, j); }
+        if (!full || G.chunks.has(key)) continue;
         G.chunks.add(key);
-        if (Math.random() < TUNE.crateChance) addItem('crate', i, j);
+        addScenery(i, j);
+        const n = randi(TUNE.cratesPerChunk[0], TUNE.cratesPerChunk[1]);
+        for (let k = 0; k < n; k++) addItem('crate', i, j);
+        if (Math.random() < TUNE.boostChance) addItem('boost', i, j);
         if (Math.random() < TUNE.powerChance * G.mods.powerChance) addItem(pick(['sprint', 'slow', 'shield', 'factory']), i, j);
         const lines = randi(TUNE.coinLines[0], TUNE.coinLines[1]);
         for (let k = 0; k < lines; k++) addCoinLine(i, j);
+      }
+    }
+  }
+
+  // Forget squares far from the camera; if you come back they're filled anew.
+  function pruneWorld() {
+    const S = TUNE.chunk, cx = Math.floor(G.cam.x / S), cy = Math.floor(G.cam.y / S), R = TUNE.prune;
+    const near = (i, j) => Math.abs(i - cx) <= R && Math.abs(j - cy) <= R;
+    for (const set of [G.chunks, G.decorChunks]) {
+      for (const k of set) { const ij = k.split(','); if (!near(+ij[0], +ij[1])) set.delete(k); }
+    }
+    const keep = o => near(o.ci, o.cj);
+    G.items = G.items.filter(keep); G.coins = G.coins.filter(keep);
+    G.solids = G.solids.filter(keep); G.decor = G.decor.filter(keep);
+  }
+
+  // ---- scenery: houses, trees and rocks are solid; you walk around them
+  function solidHit(o, x, y, pad) {
+    if (o.kind === 'house') return Math.abs(x - o.x) < o.w / 2 + pad && Math.abs(y - o.y) < o.h / 2 + pad;
+    return Math.hypot(x - o.x, y - o.y) < o.r + pad;
+  }
+  const hitsSolid = (x, y, pad) => G.solids.some(o => solidHit(o, x, y, pad));
+
+  function placeSolid(o, gap) {
+    if (Math.hypot(o.x, o.y) < 230 + o.bound) return; // keep the start clear
+    if (G.solids.some(q => Math.hypot(q.x - o.x, q.y - o.y) < q.bound + o.bound + gap)) return;
+    if (G.items.some(it => Math.hypot(it.x - o.x, it.y - o.y) < o.bound + 30)) return;
+    G.solids.push(o);
+    G.coins = G.coins.filter(c => !solidHit(o, c.x, c.y, 10));
+  }
+
+  function addHouse(x, y, ci, cj) {
+    const long = rand(54, 74), short = rand(40, 50), horiz = Math.random() < 0.5;
+    const w = horiz ? long : short, h = horiz ? short : long;
+    placeSolid({ kind: 'house', x, y, w, h, bound: Math.hypot(w, h) / 2, ci, cj, roof: pick(ROOFS), chimney: Math.random() < 0.75 ? rand(-0.3, 0.3) : null }, 22);
+  }
+
+  function addTree(x, y, ci, cj) {
+    const r = rand(22, 36), blobs = [];
+    for (let k = randi(3, 5); k > 0; k--) { const a = rand(0, Math.PI * 2), d = rand(0, r * 0.4); blobs.push({ dx: Math.cos(a) * d, dy: Math.sin(a) * d, r: r * rand(0.55, 0.75) }); }
+    placeSolid({ kind: 'tree', x, y, r: r * 0.7, size: r, bound: r, ci, cj, blobs }, 2);
+  }
+
+  function addRock(x, y, ci, cj) {
+    const r = rand(12, 30), pts = [], n = randi(7, 9);
+    for (let k = 0; k < n; k++) { const a = (k / n) * Math.PI * 2 + rand(-0.2, 0.2); pts.push([Math.cos(a) * r * rand(0.82, 1.08), Math.sin(a) * r * rand(0.72, 0.95)]); }
+    placeSolid({ kind: 'rock', x, y, r: r * 0.85, bound: r, ci, cj, pts }, 10);
+  }
+
+  function addScenery(i, j) {
+    const S = TUNE.chunk, spot = () => [(i + rand(0.05, 0.95)) * S, (j + rand(0.05, 0.95)) * S];
+    if (Math.random() < 0.65) { // a little village
+      const [vx, vy] = spot();
+      for (let k = randi(3, 6); k > 0; k--) { const a = rand(0, Math.PI * 2), d = rand(40, 180); addHouse(vx + Math.cos(a) * d, vy + Math.sin(a) * d, i, j); }
+    }
+    for (let k = randi(1, 2); k > 0; k--) { const [x, y] = spot(); addHouse(x, y, i, j); } // farmhouses
+    for (let g = randi(3, 6); g > 0; g--) { // groves
+      const [gx, gy] = spot();
+      for (let k = randi(2, 5); k > 0; k--) addTree(gx + rand(-70, 70), gy + rand(-70, 70), i, j);
+    }
+    for (let k = randi(5, 9); k > 0; k--) { const [x, y] = spot(); addRock(x, y, i, j); }
+  }
+
+  // flowers, grass and pebbles: only for looks, you walk over them
+  function addDecor(i, j) {
+    const S = TUNE.chunk;
+    for (let k = 0; k < 70; k++) {
+      const r = Math.random();
+      G.decor.push({
+        kind: r < 0.5 ? 'tuft' : r < 0.8 ? 'flower' : 'pebbles',
+        x: (i + Math.random()) * S, y: (j + Math.random()) * S, ci: i, cj: j,
+        rot: rand(0, Math.PI * 2), color: pick(FLOWERS), size: rand(0.8, 1.3),
+      });
+    }
+  }
+
+  // Push the player out of anything solid, so they slide along walls and around rocks.
+  function collideSolids(p) {
+    for (const o of G.solids) {
+      if (Math.abs(o.x - p.x) > o.bound + PLAYER_R || Math.abs(o.y - p.y) > o.bound + PLAYER_R) continue;
+      if (o.kind === 'house') {
+        const hw = o.w / 2, hh = o.h / 2;
+        const qx = clamp(p.x, o.x - hw, o.x + hw), qy = clamp(p.y, o.y - hh, o.y + hh);
+        const dx = p.x - qx, dy = p.y - qy, d = Math.hypot(dx, dy);
+        if (d >= PLAYER_R) continue;
+        if (d > 0.001) { p.x = qx + (dx / d) * PLAYER_R; p.y = qy + (dy / d) * PLAYER_R; continue; }
+        const l = p.x - (o.x - hw), r = o.x + hw - p.x, t = p.y - (o.y - hh), b = o.y + hh - p.y, m = Math.min(l, r, t, b);
+        if (m === l) p.x = o.x - hw - PLAYER_R; else if (m === r) p.x = o.x + hw + PLAYER_R;
+        else if (m === t) p.y = o.y - hh - PLAYER_R; else p.y = o.y + hh + PLAYER_R;
+      } else {
+        const dx = p.x - o.x, dy = p.y - o.y, d = Math.hypot(dx, dy), min = o.r + PLAYER_R;
+        if (d >= min) continue;
+        if (d > 0.001) { p.x = o.x + (dx / d) * min; p.y = o.y + (dy / d) * min; } else p.x = o.x + min;
       }
     }
   }
@@ -597,7 +709,8 @@
       const x = (i + rand(0.08, 0.92)) * S, y = (j + rand(0.08, 0.92)) * S;
       if (Math.hypot(x, y) < 150) continue;
       if (G.items.some(o => Math.hypot(o.x - x, o.y - y) < 90)) continue;
-      G.items.push({ type, x, y, t: rand(0, 6), rot: rand(-0.3, 0.3), size: type === 'crate' ? crateSize() : null });
+      if (hitsSolid(x, y, 30)) continue;
+      G.items.push({ type, x, y, ci: i, cj: j, t: rand(0, 6), rot: rand(-0.3, 0.3), size: type === 'crate' ? crateSize() : null });
       return;
     }
   }
@@ -607,7 +720,7 @@
     let x = (i + rand(0.1, 0.9)) * S, y = (j + rand(0.1, 0.9)) * S, a = rand(0, Math.PI * 2);
     const n = randi(TUNE.coinsPerLine[0], TUNE.coinsPerLine[1]), bend = rand(-0.2, 0.2);
     for (let k = 0; k < n; k++) {
-      if (Math.hypot(x, y) > 110) G.coins.push({ x, y, ph: k * 0.45, pulled: false });
+      if (Math.hypot(x, y) > 110 && !hitsSolid(x, y, 10)) G.coins.push({ x, y, ci: i, cj: j, ph: k * 0.45, pulled: false });
       x += Math.cos(a) * 26; y += Math.sin(a) * 26; a += bend;
     }
   }
@@ -623,6 +736,15 @@
       Sound.crate();
       addRush(c.rush);
       if (G.run.crates === 1) hint('The more dominoes you carry, the faster you run.', 'crate', 3.5);
+    } else if (it.type === 'boost') {
+      const p = G.player;
+      G.launch = { t: 0, dur: TUNE.boostTime, dx: p.fx, dy: p.fy };
+      G.run.boosts++;
+      addText('BOOST!', it.x, it.y - 20, BOOST.light, 18);
+      burstAt(it.x, it.y, BOOST.base, 18, 260);
+      addShake(4);
+      Sound.boost();
+      addRush(0.08);
     } else {
       const P = POWERS[it.type];
       if (it.type === 'sprint') G.sprint = TUNE.sprintTime * G.mods.powerTime;
@@ -641,7 +763,7 @@
     const p = G.player;
     for (let i = G.items.length - 1; i >= 0; i--) {
       const it = G.items[i];
-      const r = (PLAYER_R + (it.type === 'crate' ? TUNE.crates[it.size].half + 2 : 17)) * G.mods.pickup;
+      const r = (PLAYER_R + (it.type === 'crate' ? TUNE.crates[it.size].half + 2 : it.type === 'boost' ? 14 : 17)) * G.mods.pickup;
       if (Math.hypot(it.x - p.x, it.y - p.y) < r) { G.items.splice(i, 1); collect(it); }
     }
     const grab = (PLAYER_R + 10) * G.mods.pickup, mag = G.mods.magnet;
@@ -761,22 +883,39 @@
   function updatePlayer(dt, inp) {
     const p = G.player;
     if (p.dead) return;
-    p.moving = inp.m > 0;
+    let dx = inp.x, dy = inp.y, m = inp.m, launch = 1;
+    // a boost pad throws you the way you were going; you can steer a little
+    const Lc = G.launch;
+    if (Lc) {
+      if (inp.m > 0) {
+        const a0 = Math.atan2(Lc.dy, Lc.dx), da = mod(Math.atan2(inp.y, inp.x) - a0 + Math.PI, Math.PI * 2) - Math.PI;
+        const a = a0 + clamp(da, -3 * dt, 3 * dt);
+        Lc.dx = Math.cos(a); Lc.dy = Math.sin(a);
+      }
+      dx = Lc.dx; dy = Lc.dy; m = 1;
+      launch = 1 + (TUNE.boostMult - 1) * Math.pow(1 - clamp(Lc.t / Lc.dur, 0, 1), 1.5);
+      Lc.t += dt;
+      if (Lc.t >= Lc.dur) G.launch = null;
+      if (Math.random() < dt * 50) addParticle({ x: p.x - dx * 14 + rand(-8, 8), y: p.y - dy * 14 + rand(-8, 8), vx: -dx * 120, vy: -dy * 120, life: 0.35, size: 2.6, color: BOOST.light, round: true });
+    }
+    p.moving = m > 0;
     // the more dominoes you carry, the faster you walk (eased, so a crate feels like a surge)
     const target = G.state === 'play' ? speedForStock(G.stock) : 1;
     p.speedMult += (target - p.speedMult) * (1 - Math.exp(-dt * 4));
     if (p.moving) {
-      p.fx = inp.x; p.fy = inp.y;
-      const boost = (G.sprint > 0 ? TUNE.sprintMult : 1) * (G.rushT > 0 ? TUNE.rushSpeed : 1);
-      const sp = PLAYER_SPEED * p.speedMult * G.mods.speed * boost * inp.m;
-      p.x += inp.x * sp * dt; p.y += inp.y * sp * dt;
+      p.fx = dx; p.fy = dy;
+      const boost = (G.sprint > 0 ? TUNE.sprintMult : 1) * (G.rushT > 0 ? TUNE.rushSpeed : 1) * launch;
+      const sp = PLAYER_SPEED * p.speedMult * G.mods.speed * boost * m;
+      p.x += dx * sp * dt; p.y += dy * sp * dt;
       p.walk += dt * 14 * p.speedMult;
       if ((G.sprint > 0 || G.rushT > 0) && Math.random() < dt * 30) addParticle({ x: p.x + rand(-6, 6), y: p.y + rand(-6, 6), life: 0.3, size: 3, color: C.gold, round: true });
       else if (p.speedMult > 1.1 && Math.random() < dt * 60 * (p.speedMult - 1)) {
         addParticle({ x: p.x - p.fx * 12 + rand(-7, 7), y: p.y - p.fy * 12 + rand(-7, 7), vx: -p.fx * 60, vy: -p.fy * 60, life: 0.3, size: 2.2, color: 'rgba(255,255,255,0.75)', round: true });
       }
     }
+    collideSolids(p);
     layDominoes();
+    collideSolids(p);
     if (G.state !== 'play') return;
 
     // making new dominoes: a bit faster while you stand still
@@ -816,7 +955,7 @@
       else G.rush = Math.max(0, G.rush - TUNE.rushDecay * dt);
       updatePlayer(dt, inputVector());
       updateChain(dt);
-      ensureItems();
+      ensureWorld(true);
       if (G.state === 'play') {
         if (G.chainOn && chainMult() >= G.nextFaster) {
           showBanner('FASTER!', 'The chain now falls x' + G.nextFaster.toFixed(1) + ' as fast');
@@ -830,10 +969,14 @@
     } else if (demo()) {
       updatePlayer(dt, botInput());
       updateChain(dt);
+      ensureWorld(false);
     } else if (G.state === 'dead') {
       G.deadT += dtReal;
       settleChain(dt);
     }
+
+    G.pruneT -= dtReal;
+    if (G.pruneT <= 0) { G.pruneT = 2; pruneWorld(); }
 
     // camera follows, looking a little ahead of where you walk. When the falling chain gets
     // close it zooms out and leans toward it, so you can watch it coming.
@@ -1190,6 +1333,112 @@
     ctx.strokeText('+' + c.value, 0, 1); ctx.fillStyle = '#fff'; ctx.fillText('+' + c.value, 0, 1);
   }
 
+  // A boost pad. Its arrows point the way you're walking, which is where it will throw you.
+  function drawBoostPad() {
+    const pulse = 1 + Math.sin(G.clock * 6) * 0.04;
+    ctx.scale(pulse, pulse);
+    ctx.fillStyle = 'rgba(4,6,28,0.3)'; ctx.beginPath(); ctx.arc(2, 4, 19, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = BOOST.dark; ctx.beginPath(); ctx.arc(0, 2, 19, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = BOOST.base; ctx.beginPath(); ctx.arc(0, 0, 19, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.22)'; ctx.beginPath(); ctx.arc(0, 0, 13, 0, Math.PI * 2); ctx.fill();
+    ctx.rotate(Math.atan2(G.player.fy, G.player.fx));
+    const off = mod(G.clock * 1.5, 1) * 4;
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 3.2; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    for (const ox of [-6, 3]) {
+      ctx.beginPath(); ctx.moveTo(ox + off - 3, -7); ctx.lineTo(ox + off + 4, 0); ctx.lineTo(ox + off - 3, 7); ctx.stroke();
+    }
+  }
+
+  function drawDecor(v) {
+    for (const d of G.decor) {
+      if (!inView(v, d.x, d.y)) continue;
+      const s = d.size;
+      if (d.kind === 'tuft') {
+        ctx.strokeStyle = 'rgba(92,190,150,0.45)'; ctx.lineWidth = 1.8; ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(d.x, d.y); ctx.lineTo(d.x - 4 * s, d.y - 6 * s);
+        ctx.moveTo(d.x, d.y); ctx.lineTo(d.x, d.y - 8 * s);
+        ctx.moveTo(d.x, d.y); ctx.lineTo(d.x + 4 * s, d.y - 6 * s);
+        ctx.stroke();
+      } else if (d.kind === 'flower') {
+        ctx.fillStyle = d.color;
+        for (let k = 0; k < 5; k++) {
+          const a = d.rot + (k / 5) * Math.PI * 2;
+          ctx.beginPath(); ctx.arc(d.x + Math.cos(a) * 2.8 * s, d.y + Math.sin(a) * 2.8 * s, 2.2 * s, 0, Math.PI * 2); ctx.fill();
+        }
+        ctx.fillStyle = '#ffcf4a'; ctx.beginPath(); ctx.arc(d.x, d.y, 1.6 * s, 0, Math.PI * 2); ctx.fill();
+      } else {
+        ctx.fillStyle = 'rgba(150,160,200,0.5)';
+        for (let k = 0; k < 3; k++) {
+          const a = d.rot + k * 2.1;
+          ctx.beginPath(); ctx.ellipse(d.x + Math.cos(a) * 5 * s, d.y + Math.sin(a) * 4 * s, (2 + k) * s * 0.8, (1.5 + k * 0.6) * s * 0.8, a, 0, Math.PI * 2); ctx.fill();
+        }
+      }
+    }
+  }
+
+  // Houses seen from above: the roof with its ridge, and a strip of front wall with a door below it.
+  function drawHouse(o) {
+    const { x, y, w, h } = o, R = o.roof, eave = 4, wall = 7;
+    ctx.fillStyle = 'rgba(4,6,28,0.35)'; rr(ctx, x - w / 2 + 7, y - h / 2 + 10, w, h + wall, 4); ctx.fill();
+    ctx.fillStyle = '#e9dcc2'; rr(ctx, x - w / 2, y - h / 2 + wall, w, h, 3); ctx.fill();
+    ctx.fillStyle = '#d2c09e'; ctx.fillRect(x - w / 2, y + h / 2 + wall - 2, w, 2);
+    ctx.fillStyle = '#6b4a35'; rr(ctx, x - 5, y + h / 2 + 1, 10, wall - 1, 1.5); ctx.fill();
+    const rx = x - w / 2 - eave, ry = y - h / 2 - eave, rw = w + eave * 2, rh = h + eave + 1;
+    ctx.save();
+    rr(ctx, rx, ry, rw, rh, 3); ctx.clip();
+    ctx.fillStyle = R.dark; ctx.fillRect(rx, ry, rw, rh);
+    ctx.fillStyle = R.base;
+    const horiz = w >= h;
+    if (horiz) ctx.fillRect(rx, ry, rw, rh / 2); else ctx.fillRect(rx, ry, rw / 2, rh);
+    ctx.strokeStyle = 'rgba(0,0,0,0.12)'; ctx.lineWidth = 1.2;
+    for (const f of [0.18, 0.34, 0.66, 0.82]) {
+      ctx.beginPath();
+      if (horiz) { ctx.moveTo(rx, ry + rh * f); ctx.lineTo(rx + rw, ry + rh * f); }
+      else { ctx.moveTo(rx + rw * f, ry); ctx.lineTo(rx + rw * f, ry + rh); }
+      ctx.stroke();
+    }
+    ctx.strokeStyle = 'rgba(255,255,255,0.45)'; ctx.lineWidth = 2;
+    ctx.beginPath();
+    if (horiz) { ctx.moveTo(rx, ry + rh / 2); ctx.lineTo(rx + rw, ry + rh / 2); }
+    else { ctx.moveTo(rx + rw / 2, ry); ctx.lineTo(rx + rw / 2, ry + rh); }
+    ctx.stroke();
+    ctx.restore();
+    if (o.chimney != null) {
+      const cx = horiz ? x + o.chimney * w : x - rw / 4, cy = horiz ? ry + rh / 4 : y + o.chimney * h;
+      ctx.fillStyle = 'rgba(4,6,28,0.3)'; ctx.fillRect(cx - 3, cy - 1, 10, 9);
+      ctx.fillStyle = '#8a5a44'; ctx.fillRect(cx - 5, cy - 5, 10, 9);
+      ctx.fillStyle = '#5e3a2b'; ctx.fillRect(cx - 3, cy - 3, 6, 4);
+    }
+  }
+
+  function drawTree(o) {
+    const s = o.size;
+    ctx.fillStyle = 'rgba(4,6,28,0.32)'; ctx.beginPath(); ctx.ellipse(o.x + 6, o.y + 8, s * 0.95, s * 0.8, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#1f7a4a';
+    for (const b of o.blobs) { ctx.beginPath(); ctx.arc(o.x + b.dx + 1, o.y + b.dy + 3, b.r, 0, Math.PI * 2); ctx.fill(); }
+    ctx.fillStyle = '#33a865';
+    for (const b of o.blobs) { ctx.beginPath(); ctx.arc(o.x + b.dx, o.y + b.dy, b.r * 0.94, 0, Math.PI * 2); ctx.fill(); }
+    ctx.fillStyle = 'rgba(140,235,170,0.55)';
+    for (const b of o.blobs) { ctx.beginPath(); ctx.arc(o.x + b.dx - b.r * 0.28, o.y + b.dy - b.r * 0.32, b.r * 0.38, 0, Math.PI * 2); ctx.fill(); }
+  }
+
+  function drawRock(o) {
+    const path = (ox, oy) => { ctx.beginPath(); o.pts.forEach((pt, k) => (k ? ctx.lineTo(o.x + pt[0] + ox, o.y + pt[1] + oy) : ctx.moveTo(o.x + pt[0] + ox, o.y + pt[1] + oy))); ctx.closePath(); };
+    ctx.fillStyle = 'rgba(4,6,28,0.32)'; path(4, 6); ctx.fill();
+    ctx.fillStyle = '#5f6789'; path(0, 3); ctx.fill();
+    ctx.fillStyle = '#8f98b8'; path(0, 0); ctx.fill();
+    ctx.fillStyle = 'rgba(210,216,240,0.7)';
+    ctx.beginPath(); ctx.ellipse(o.x - o.bound * 0.3, o.y - o.bound * 0.32, o.bound * 0.32, o.bound * 0.18, -0.4, 0, Math.PI * 2); ctx.fill();
+  }
+
+  function drawSolids(v) {
+    for (const o of G.solids) {
+      if (o.x < v.x0 - o.bound || o.x > v.x1 + o.bound || o.y < v.y0 - o.bound || o.y > v.y1 + o.bound) continue;
+      if (o.kind === 'house') drawHouse(o); else if (o.kind === 'tree') drawTree(o); else drawRock(o);
+    }
+  }
+
   function drawItems(v) {
     for (const it of G.items) {
       if (!inView(v, it.x, it.y)) continue;
@@ -1197,6 +1446,7 @@
       ctx.save();
       ctx.translate(it.x, it.y);
       if (it.type === 'crate') drawCrate(it.size, it.rot, bob);
+      else if (it.type === 'boost') drawBoostPad();
       else {
         const P = POWERS[it.type].color;
         const ring = mod(G.clock + it.t, 1.2) / 1.2;
@@ -1436,7 +1686,7 @@
     ctx.font = '30px ' + FONT_DISPLAY; ctx.fillStyle = empty ? '#fff' : C.ink;
     ctx.fillText(String(Math.floor(G.stock)), x + 62, cy - 4);
     ctx.font = '900 9px ' + FONT_UI; ctx.fillStyle = empty ? 'rgba(255,255,255,0.9)' : 'rgba(27,22,53,0.55)';
-    const free = G.rushT > 0 ? 'RUSH: FREE' : G.sprint > 0 ? 'SPRINT: FREE' : null;
+    const free = G.launch ? 'BOOST: FREE' : G.rushT > 0 ? 'RUSH: FREE' : G.sprint > 0 ? 'SPRINT: FREE' : null;
     const label = empty ? 'STAND STILL!' : free || (G.factory > 0 ? 'MAKING x2' : G.player.moving ? 'IN YOUR POCKET' : 'MAKING FASTER');
     ctx.fillText(label, x + 63, cy + 16);
     // walking speed, which grows with the pocket
@@ -1498,7 +1748,7 @@
   function drawItemArrows() {
     if (G.state !== 'play') return;
     const p = G.player;
-    const near = G.items.map(it => ({ it, d: Math.hypot(it.x - p.x, it.y - p.y) }))
+    const near = G.items.filter(it => it.type !== 'boost').map(it => ({ it, d: Math.hypot(it.x - p.x, it.y - p.y) }))
       .filter(o => o.d < 1500).sort((a, b) => a.d - b.d).slice(0, 3);
     for (const { it, d } of near) {
       const s = worldToScreen(it.x, it.y), e = edgePoint(s.x, s.y);
@@ -1959,9 +2209,11 @@
     ctx.setTransform(z, 0, 0, z, L.dpr * (L.W / 2 + sx) - G.cam.x * z, L.dpr * (L.H / 2 + sy) - G.cam.y * z);
     const v = view();
     drawGround(v);
+    drawDecor(v);
     drawItems(v);
     if (G.player.dead) drawPlayer();
     drawDominoes(v);
+    drawSolids(v);
     if (G.state === 'play') drawShortcuts();
     if (!G.player.dead) drawPlayer();
     drawParticles();

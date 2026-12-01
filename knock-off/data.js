@@ -76,6 +76,8 @@ window.KNOCKOFF_DATA = {
       text: n => 'Survive ' + n + ' seconds' },
     { id: 'speed', stat: 'mult', scope: 'run', tiers: [2, 2.5, 3, 4, 5],
       text: n => 'Last until the chain is x' + n },
+    { id: 'boost', stat: 'boosts', scope: 'run', tiers: [2, 4, 6, 9, 12],
+      text: n => 'Hit ' + n + ' boost pads in one run' },
     { id: 'perks', stat: 'perks', scope: 'run', tiers: [2, 4, 6, 8, 10],
       text: n => 'Choose ' + n + ' perks in one run' },
     { id: 'big', stat: 'bigCrates', scope: 'total', tiers: [1, 3, 6, 10, 20],

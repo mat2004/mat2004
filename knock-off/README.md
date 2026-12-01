@@ -20,8 +20,12 @@ you're knocked off.
     forward as fast as new dominoes are made.
   - **The more dominoes you carry, the faster you walk**: x0.8 with 1 domino, rising evenly to
     x1.45 at 75 or more (shown as SPEED in the pocket panel). Running burns them, so you slow down again.
-- **Crates** come in three sizes: **+10**, **+25** and (rarely) **+50** dominoes.
-  Edge arrows point to the nearest crates and power-ups.
+- **Crates** come in three sizes: **+10**, **+25** and (rarely) **+50** dominoes, one or two in
+  every 1000×1000 square of floor. Edge arrows point to the nearest crates and power-ups.
+- **Boost pads** (pink, with arrows): run over one and you're launched the way you're heading, at up
+  to 3.2× speed easing off over 0.8 s. The dominoes you lay mid-flight are free, and you can steer a little.
+- **Scenery**: little villages, groves of trees and rocks are solid, so you walk around them (you slide
+  along their edges). Flowers, grass and pebbles are just for looks. Nothing spawns inside scenery.
 - **Coins** lie around in lines. They pay for upgrades and skins.
 - **Power-ups**:
   - ⚡ **Sprint**: 5 s of 1.5× speed, and the dominoes you lay are free.
@@ -59,8 +63,8 @@ to you.
 
 ## Roadmap
 
-- **Next, planned:** obstacles and worlds. Furniture and walls to route around, ice where you can't
-  lay dominoes, bridges, and a floor that changes theme as you go (kitchen table, garden, city).
+- **Next, planned:** more obstacles and worlds. Houses, trees and rocks are in; still to come are ice
+  where you can't lay dominoes, bridges, and a floor that changes theme as you go (kitchen table, garden, city).
 - **Maybe, in an online mode:** rival runners whose chains can knock your line (and yours theirs).
 - **Decided against:** closing loops to capture an area, a danger score multiplier, daily runs and
   leaderboards.
@@ -94,7 +98,9 @@ Then open http://localhost:8000. Arrow keys or WASD walk, Space starts, P pauses
   - `TUNE.chainRate`: how fast the chain falls over time (dominoes per second).
   - `TUNE.leash`, `TUNE.leashPull`: how far ahead you can get before the chain speeds up to catch up.
   - `TUNE.genMoving`, `TUNE.genIdle`, `TUNE.startStock`, `TUNE.maxStock`: the domino economy.
-  - `TUNE.crates`, `TUNE.chunk`, `TUNE.crateChance`, `TUNE.powerChance`, `TUNE.coinLines`: what appears on the floor.
+  - `TUNE.crates`, `TUNE.chunk`, `TUNE.cratesPerChunk`, `TUNE.boostChance`, `TUNE.powerChance`, `TUNE.coinLines`: what appears on the floor.
+  - `TUNE.boostTime`, `TUNE.boostMult`: how far a boost pad throws you.
+  - `addScenery()` in `game.js`: how many houses, trees and rocks each square gets.
   - `TUNE.sprint*`, `TUNE.slow*`, `TUNE.shieldPause`, `TUNE.factory*`: power-up strength.
   - `TUNE.rush*`: Domino Rush. `TUNE.perk*`: when perks are offered. `TUNE.adCoins`: coins per shop ad.
 
