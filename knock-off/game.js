@@ -2,22 +2,25 @@
  * Knock Off — prototype
  * Seen from above. You walk on an endless floor and lay a domino behind you with every step.
  * Your line topples after you, faster and faster. If the falling chain reaches the end of
- * your line, it knocks you off. The more dominoes you carry, the faster you walk, so crates
- * (+25 dominoes) and power-ups are how you stay ahead.
+ * your line, it knocks you off. The more dominoes you carry, the faster you walk.
+ * Crates refill your pocket, coins buy upgrades and skins, perks and power-ups help you run.
+ * Content (perks, missions, upgrades, skins) lives in data.js.
  * Plain <canvas>, no libraries, no build step.
  */
 (function () {
   'use strict';
+  const DATA = window.KNOCKOFF_DATA;
 
   // ------------------------------------------------------------------ helpers
   const rand = (a, b) => a + Math.random() * (b - a);
   const randi = (a, b) => Math.floor(a + Math.random() * (b - a + 1));
   const pick = arr => arr[Math.floor(Math.random() * arr.length)];
   const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
-  const mod = (a, m) => ((a % m) + m) % m;
   const lerp = (a, b, t) => a + (b - a) * t;
+  const mod = (a, m) => ((a % m) + m) % m;
   const easeOutCubic = t => 1 - Math.pow(1 - t, 3);
   const easeOutBack = t => { const c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2); };
+  function shuffle(a) { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
 
   // distance from point (px, py) to the segment (ax, ay)-(bx, by)
   function segDist(px, py, ax, ay, bx, by) {
@@ -54,13 +57,27 @@
     chainRate: t => 1.5 + 0.035 * t, // dominoes the chain topples per second, t = seconds played
     leash: 25,             // when you're more than this many dominoes ahead ...
     leashPull: 0.2,        // ... the chain falls this much faster per extra domino, so it stays on your heels
-    crate: 25,             // dominoes in a crate
+    crates: {              // crate sizes: dominoes inside, half the drawn size, how often, Rush meter gain
+      s: { value: 10, half: 12, weight: 0.55, rush: 0.1 },
+      m: { value: 25, half: 16, weight: 0.33, rush: 0.18 },
+      l: { value: 50, half: 21, weight: 0.12, rush: 0.3 },
+    },
     sprintTime: 5, sprintMult: 1.5,  // sprint: faster, and the dominoes you lay are free
     slowTime: 6, slowMult: 0.5,      // slow-mo: the chain falls slower
     shieldPause: 2.5,      // shield: the chain stops this long when it would have caught you
     chunk: 1000,           // the endless floor is filled with pickups one square of this size at a time
-    crateChance: 0.35,     // chance a square holds a crate
+    crateChance: 0.45,     // chance a square holds a crate
     powerChance: 0.18,     // chance a square holds a power-up
+    coinLines: [1, 2],     // lines of coins in each square
+    coinsPerLine: [5, 9],
+    rushTime: 5,           // Domino Rush: seconds of free golden dominoes ...
+    rushSpeed: 1.25,       // ... walking this much faster, and a coin for every second domino
+    rushDecay: 0.04,       // the Rush meter empties this much per second
+    rushCoin: 0.03,        // meter gained per coin (crates: see `crates`)
+    rushPower: 0.15,       // meter gained per power-up
+    perkFirst: 80,         // first perk choice after this many dominoes ...
+    perkGap: 100, perkGapGrow: 25, // ... then after 100, 125, 150 more
+    adCoins: 50,           // coins for watching an ad in the shop
   };
 
   // ------------------------------------------------------------------ look
@@ -75,11 +92,12 @@
     { base: '#8f6bff', dark: '#5c3fcc', light: '#bea9ff' }, // violet
     { base: '#ff6fb8', dark: '#c64289', light: '#ffa9d5' }, // pink
   ];
+  const GOLD_DOM = { base: '#ffcf4a', dark: '#c48f22', light: '#fff4b8', pip: '#ffffff' };
   const C = {
     ground: '#1d2b70', ground2: '#21317a', dot: 'rgba(255,255,255,0.06)',
-    danger: '#ff3d5e', dim: 'rgba(255,255,255,0.62)',
-    player: '#fff3d6', playerShade: '#efc47e', ink: '#1b1635',
-    gold: '#ffd54a', ivory: '#fbf7ee', ivoryDark: '#d3c8b0',
+    danger: '#ff3d5e', dim: 'rgba(255,255,255,0.62)', panel: 'rgba(9,12,42,0.6)',
+    ink: '#1b1635', gold: '#ffd54a', goldDark: '#c98f1c',
+    ivory: '#fbf7ee', ivoryDark: '#d3c8b0',
     wood: '#d4914f', woodDark: '#8f5a2a', woodLight: '#eab37c',
   };
   const POWERS = {
@@ -88,10 +106,40 @@
     shield: { color: DOMINO_COLORS[5], name: 'SHIELD', desc: 'Survives one catch' },
   };
 
+  // ------------------------------------------------------------------ save (one player, on this device)
+  const SAVE_KEY = 'knockoff.save.v1';
+  const missionDef = id => DATA.missions.find(m => m.id === id);
+  function missionTarget(m) {
+    const d = missionDef(m.id), n = d.tiers.length;
+    return m.tier < n ? d.tiers[m.tier] : Math.round(d.tiers[n - 1] * Math.pow(1.5, m.tier - n + 1));
+  }
+  function newMission(exclude, save) {
+    const id = pick(DATA.missions.map(d => d.id).filter(i => !exclude.includes(i)));
+    return { id, tier: save.missionTier[id] || 0, progress: 0, pending: false };
+  }
+  function loadSave() {
+    const s = Object.assign({
+      coins: 0, best: store.get('knockoff.best', 0), muted: store.get('knockoff.muted', false),
+      runs: 0, totalLaid: 0, upgrades: {}, runner: 'pip', set: 'rainbow', missionTier: {}, missions: [],
+    }, store.get(SAVE_KEY, null) || {});
+    s.upgrades = s.upgrades || {};
+    s.missionTier = s.missionTier || {};
+    s.owned = { runner: (s.owned && s.owned.runner) || ['pip'], set: (s.owned && s.owned.set) || ['rainbow'] };
+    if (!DATA.runners.some(r => r.id === s.runner)) s.runner = 'pip';
+    if (!DATA.sets.some(r => r.id === s.set)) s.set = 'rainbow';
+    s.missions = (Array.isArray(s.missions) ? s.missions : []).filter(m => m && missionDef(m.id)).slice(0, 3);
+    while (s.missions.length < 3) s.missions.push(newMission(s.missions.map(m => m.id), s));
+    return s;
+  }
+  let SAVE = loadSave();
+  const persist = () => store.set(SAVE_KEY, SAVE);
+  const runnerDef = () => DATA.runners.find(r => r.id === SAVE.runner) || DATA.runners[0];
+  const setDef = () => DATA.sets.find(r => r.id === SAVE.set) || DATA.sets[0];
+  const setColors = set => (set || setDef()).colors || DOMINO_COLORS;
+
   // ------------------------------------------------------------------ sound (synthesised, no files)
   const Sound = (function () {
     let ac = null, out = null, noise = null;
-    let muted = store.get('knockoff.muted', false);
     const VOL = 0.55;
     function init() {
       try {
@@ -100,7 +148,7 @@
           if (!AC) return;
           ac = new AC();
           out = ac.createGain();
-          out.gain.value = muted ? 0 : VOL;
+          out.gain.value = SAVE.muted ? 0 : VOL;
           out.connect(ac.destination);
           const len = Math.floor(ac.sampleRate * 0.5);
           noise = ac.createBuffer(1, len, ac.sampleRate);
@@ -110,7 +158,7 @@
         if (ac.state === 'suspended') ac.resume();
       } catch (e) { ac = null; }
     }
-    const ok = () => ac && !muted && ac.state === 'running';
+    const ok = () => ac && !SAVE.muted && ac.state === 'running';
     function burst(t, dur, freq, q, vol, type) {
       const src = ac.createBufferSource(); src.buffer = noise;
       const f = ac.createBiquadFilter(); f.type = type || 'bandpass'; f.frequency.value = freq; f.Q.value = q;
@@ -132,20 +180,27 @@
       o.start(t); o.stop(t + dur + 0.02);
     }
     const now = () => ac.currentTime;
+    const arp = (notes, gap, dur, vol, type) => { const t = now(); notes.forEach((f, i) => tone(t + i * gap, dur, f, f, vol, type)); };
     return {
       init,
-      get muted() { return muted; },
-      toggle() { muted = !muted; store.set('knockoff.muted', muted); if (out) out.gain.value = muted ? 0 : VOL; },
+      toggle() { SAVE.muted = !SAVE.muted; persist(); if (out) out.gain.value = SAVE.muted ? 0 : VOL; },
       // the domino click; louder the closer the chain is to you
       clack(vol, pitch) { if (!ok() || vol < 0.02) return; pitch = pitch || rand(0.9, 1.15); const t = now(); burst(t, 0.03, 3100 * pitch, 5, 0.5 * vol); tone(t, 0.045, 1050 * pitch, 600 * pitch, 0.14 * vol, 'triangle'); },
-      place() { if (!ok()) return; tone(now(), 0.03, 700, 620, 0.025, 'sine'); },
-      crate() { if (!ok()) return; const t = now(); burst(t, 0.08, 900, 1.5, 0.5); [523, 784, 1047].forEach((f, i) => tone(t + i * 0.05, 0.12, f, f * 1.01, 0.12, 'triangle')); },
-      power() { if (!ok()) return; const t = now(); [659, 784, 988, 1319].forEach((f, i) => tone(t + i * 0.06, 0.16, f, f, 0.12, 'square')); },
+      place() { if (ok()) tone(now(), 0.03, 700, 620, 0.025, 'sine'); },
+      coin() { if (!ok()) return; const t = now(); tone(t, 0.05, 1568, 1760, 0.05, 'square'); tone(t + 0.04, 0.08, 2093, 2093, 0.04, 'square'); },
+      crate() { if (!ok()) return; burst(now(), 0.08, 900, 1.5, 0.5); arp([523, 784, 1047], 0.05, 0.12, 0.12, 'triangle'); },
+      power() { if (ok()) arp([659, 784, 988, 1319], 0.06, 0.16, 0.12, 'square'); },
+      rush() { if (!ok()) return; burst(now(), 0.4, 1200, 0.8, 0.5); arp([523, 659, 784, 1047, 1319, 1568, 2093], 0.04, 0.14, 0.1, 'square'); },
+      perk() { if (ok()) arp([1047, 1319, 1568], 0.08, 0.3, 0.1, 'sine'); },
+      mission() { if (ok()) arp([659, 784, 988, 1319, 1568], 0.07, 0.22, 0.11, 'triangle'); },
+      buy() { if (!ok()) return; burst(now(), 0.06, 2500, 2, 0.4); arp([784, 988, 1319], 0.06, 0.12, 0.12, 'triangle'); },
+      click() { if (ok()) tone(now(), 0.04, 900, 700, 0.06, 'triangle'); },
+      deny() { if (ok()) tone(now(), 0.14, 220, 150, 0.1, 'square'); },
       warn() { if (!ok()) return; const t = now(); tone(t, 0.12, 330, 300, 0.12, 'square'); tone(t + 0.13, 0.16, 247, 220, 0.12, 'square'); },
-      empty() { if (!ok()) return; tone(now(), 0.08, 200, 150, 0.08, 'square'); },
-      faster() { if (!ok()) return; const t = now(); [523, 659, 784, 1047].forEach((f, i) => tone(t + i * 0.07, 0.15, f, f, 0.12, 'triangle')); },
-      saved() { if (!ok()) return; const t = now(); tone(t, 0.3, 300, 900, 0.15, 'sine'); burst(t, 0.2, 2000, 1, 0.4); },
-      die() { if (!ok()) return; const t = now(); burst(t, 0.45, 500, 0.7, 1, 'lowpass'); tone(t, 0.5, 260, 40, 0.3, 'sawtooth'); },
+      empty() { if (ok()) tone(now(), 0.08, 200, 150, 0.08, 'square'); },
+      faster() { if (ok()) arp([523, 659, 784, 1047], 0.07, 0.15, 0.12, 'triangle'); },
+      saved() { if (!ok()) return; tone(now(), 0.3, 300, 900, 0.15, 'sine'); burst(now(), 0.2, 2000, 1, 0.4); },
+      die() { if (!ok()) return; burst(now(), 0.45, 500, 0.7, 1, 'lowpass'); tone(now(), 0.5, 260, 40, 0.3, 'sawtooth'); },
     };
   })();
 
@@ -186,11 +241,10 @@
 
   // ------------------------------------------------------------------ game state
   const G = {
-    state: 'title',         // 'title' | 'play' | 'dead'
+    state: 'title',         // 'title' | 'shop' | 'play' | 'dead'
     paused: false,
     clock: 0,               // real seconds since load, for idle animations
     t: 0,                   // seconds into the current run
-    best: store.get('knockoff.best', 0),
     doms: [],               // every domino of your line, oldest first
     falling: [],            // indexes of dominoes falling right now
     front: -1,              // newest domino the chain has reached
@@ -198,36 +252,55 @@
     chainOn: false, chainDelay: 0, chainPause: 0,
     player: null, cam: { x: 0, y: 0 }, camZoom: 1,
     stock: 0, genProg: 0, tethered: false,
-    laid: 0,                // score: dominoes you laid this run
-    items: [], chunks: new Set(),
+    mods: null,             // this run's modifiers (upgrades + runner + perks), see data.js
+    run: null,              // this run's numbers: laid (the score), coins, crates, ...
+    items: [], coins: [], chunks: new Set(),
     sprint: 0, slow: 0, shield: false,
-    particles: [], texts: [],
+    rush: 0, rushT: 0,      // Domino Rush meter (0..1) and time left while it's on
+    perkLevels: {}, nextPerkAt: 0, choosing: null,
+    particles: [], texts: [], toasts: [],
     banner: null, hint: null, seen: {},
     shake: 0, flash: 0, flashColor: '255,60,90', timeScale: 1,
-    nextFaster: 1.5, deadT: 0, final: null, newBest: false,
-    stats: { crates: 0, powers: 0, shortcuts: 0 },
+    nextFaster: 1.5, deadT: 0, final: null, newBest: false, adUsed: false,
+    shopTab: 'upgrades', ad: null, resetArm: 0, deny: null,
   };
 
+  const demo = () => G.state === 'title' || G.state === 'shop'; // the walker behind the menus
   const lastDom = () => G.doms[G.doms.length - 1];
   const lead = () => G.doms.length - 1 - G.front;
   const chainMult = () => TUNE.chainRate(G.t) / TUNE.chainRate(0);
   const speedForStock = n => lerp(TUNE.speedMin, TUNE.speedMax, clamp(n / TUNE.speedFull, 0, 1));
+  const maxStock = () => TUNE.maxStock + G.mods.maxStock;
+
+  function baseMods() {
+    const m = { speed: 1, genIdle: 1, genMoving: 1, maxStock: 0, startStock: 0, magnet: 0, pickup: 1, powerTime: 1, powerChance: 1, freeEvery: 0, coinMult: 1, chainSlow: 1, rushGain: 1, rushTime: 0, shield: false };
+    for (const u of DATA.upgrades) { const lv = SAVE.upgrades[u.id] || 0; if (lv) u.apply(m, lv); }
+    const p = runnerDef().perk || {};
+    if (p.speed) m.speed *= p.speed;
+    if (p.pickup) m.pickup *= p.pickup;
+    if (p.genMoving) m.genMoving *= p.genMoving;
+    if (p.startStock) m.startStock += p.startStock;
+    if (p.shield) m.shield = true;
+    return m;
+  }
 
   function newDom(x, y, dx, dy, i) {
-    return { x, y, dx, dy, state: 0, prog: 0, passed: false, color: i % DOMINO_COLORS.length, pips: [randi(0, 6), randi(0, 6)], links: null, hitBy: -1, born: G.clock };
+    return { x, y, dx, dy, state: 0, prog: 0, passed: false, color: i % 7, pips: [randi(0, 6), randi(0, 6)], links: null, hitBy: -1, born: G.clock, gold: false };
   }
 
   function resetWorld() {
+    const mods = baseMods();
     Object.assign(G, {
       doms: [], falling: [], front: -1, minStanding: 0,
       chainOn: false, chainDelay: TUNE.chainDelay, chainPause: 0,
       player: { x: 0, y: 0, fx: 0, fy: -1, moving: false, walk: 0, dead: false, speedMult: 1 },
       cam: { x: 0, y: -40 }, camZoom: 1,
-      stock: TUNE.startStock, genProg: 0, tethered: false, laid: 0,
-      items: [], chunks: new Set(), sprint: 0, slow: 0, shield: false,
+      mods, stock: TUNE.startStock + mods.startStock, genProg: 0, tethered: false,
+      run: { laid: 0, coins: 0, crates: 0, bigCrates: 0, powers: 0, rushes: 0, perks: 0 },
+      items: [], coins: [], chunks: new Set(), sprint: 0, slow: 0, shield: mods.shield,
+      rush: 0, rushT: 0, perkLevels: {}, nextPerkAt: TUNE.perkFirst, choosing: null,
       particles: [], texts: [], banner: null, hint: null,
-      t: 0, nextFaster: 1.5, timeScale: 1, deadT: 0, final: null, newBest: false,
-      stats: { crates: 0, powers: 0, shortcuts: 0 },
+      t: 0, nextFaster: 1.5, timeScale: 1, deadT: 0, final: null, newBest: false, adUsed: false,
     });
     for (let k = TUNE.startLine; k >= 1; k--) G.doms.push(newDom(0, k * SP - 10, 0, -1, G.doms.length));
   }
@@ -236,13 +309,33 @@
     resetWorld();
     G.state = 'play';
     G.paused = false;
+    for (const m of SAVE.missions) m.pending = false;
+    G.toasts = [];
     hint('Drag anywhere to walk. You lay a domino with every step.', null, 4);
+    Sound.click();
   }
 
   function goTitle() {
     resetWorld();
     G.state = 'title';
+    G.paused = false;
     G.chainDelay = 0.6;
+  }
+
+  function openShop(tab) { G.state = 'shop'; G.shopTab = tab; G.resetArm = 0; Sound.click(); }
+
+  // Coins, best score and mission progress are kept when a run ends (knocked off or quit).
+  function endRun() {
+    for (const m of SAVE.missions) {
+      const d = missionDef(m.id);
+      if (!m.pending && d.scope === 'total') m.progress += runStat(d.stat);
+    }
+    G.newBest = G.run.laid > SAVE.best;
+    if (G.newBest) SAVE.best = G.run.laid;
+    SAVE.coins += G.run.coins;
+    SAVE.runs++;
+    SAVE.totalLaid += G.run.laid;
+    persist();
   }
 
   // ------------------------------------------------------------------ effects
@@ -250,6 +343,7 @@
   function addParticle(o) { if (G.particles.length < 400) G.particles.push(Object.assign({ vx: 0, vy: 0, g: 0, drag: 3, rot: 0, spin: 0, round: false }, o, { max: o.life })); }
   function addText(text, x, y, color, size) { G.texts.push({ text, x, y, color: color || '#fff', size: size || 18, t: 0, life: 1.1 }); }
   function showBanner(text, sub, life) { G.banner = { text, sub, t: 0, life: life || 1.4 }; }
+  function toast(title, text, coins) { G.toasts.push({ title, text, coins, t: 0, life: 2.8 }); if (G.toasts.length > 3) G.toasts.splice(1, 1); }
   function hint(text, key, life) {
     if (key) { if (G.seen[key]) return; G.seen[key] = true; }
     G.hint = { text, t: 0, life: life || 3.5 };
@@ -262,6 +356,74 @@
     }
   }
 
+  // ------------------------------------------------------------------ missions
+  function runStat(stat) {
+    if (stat === 'time') return G.t;
+    if (stat === 'mult') return chainMult();
+    return G.run[stat] || 0;
+  }
+
+  function missionValue(m) {
+    const d = missionDef(m.id);
+    const live = G.state === 'play' && !m.pending ? runStat(d.stat) : 0;
+    return d.scope === 'total' ? m.progress + live : live;
+  }
+
+  function checkMissions() {
+    SAVE.missions.forEach((m, i) => { if (!m.pending && missionValue(m) >= missionTarget(m)) completeMission(i); });
+  }
+
+  // A finished mission pays out right away and is replaced by a new one that starts counting next run.
+  function completeMission(i) {
+    const m = SAVE.missions[i], d = missionDef(m.id), reward = DATA.missionReward(m.tier);
+    SAVE.coins += reward;
+    SAVE.missionTier[m.id] = m.tier + 1;
+    toast('MISSION DONE', d.text(missionTarget(m)), reward);
+    const next = newMission(SAVE.missions.map(x => x.id), SAVE);
+    next.pending = G.state === 'play';
+    SAVE.missions[i] = next;
+    Sound.mission();
+    persist();
+  }
+
+  // ------------------------------------------------------------------ perks (pick 1 of 3 during a run)
+  function maybeOfferPerk() {
+    if (G.choosing || G.run.laid < G.nextPerkAt) return;
+    const pool = DATA.perks.filter(p => (G.perkLevels[p.id] || 0) < p.max && !(p.shield && G.shield));
+    if (!pool.length) { G.nextPerkAt = Infinity; return; }
+    G.choosing = { options: shuffle(pool).slice(0, 3), t: 0 };
+    stick.active = false;
+    Sound.perk();
+  }
+
+  function choosePerk(p) {
+    const lv = (G.perkLevels[p.id] || 0) + 1;
+    G.perkLevels[p.id] = lv;
+    p.apply(G.mods, lv);
+    if (p.shield) G.shield = true;
+    G.run.perks++;
+    G.nextPerkAt = G.run.laid + TUNE.perkGap + TUNE.perkGapGrow * G.run.perks;
+    G.choosing = null;
+    addText(p.name.toUpperCase() + '!', G.player.x, G.player.y - 26, C.gold, 17);
+    Sound.click();
+  }
+
+  // ------------------------------------------------------------------ Domino Rush (fever)
+  function addRush(v) {
+    if (G.state !== 'play' || G.rushT > 0) return;
+    G.rush += v * G.mods.rushGain;
+    if (G.rush >= 1) startRush();
+  }
+
+  function startRush() {
+    G.rush = 0;
+    G.rushT = TUNE.rushTime + G.mods.rushTime;
+    G.run.rushes++;
+    showBanner('DOMINO RUSH!', 'Free golden dominoes that drop coins', 1.8);
+    burstAt(G.player.x, G.player.y, C.gold, 30, 320);
+    Sound.rush();
+  }
+
   // ------------------------------------------------------------------ laying dominoes
   function place(x, y) {
     const prev = lastDom();
@@ -269,7 +431,13 @@
     const j = G.doms.length;
     const d = newDom(x, y, (x - prev.x) / SP, (y - prev.y) / SP, j);
     G.doms.push(d);
-    if (G.state === 'play') G.laid++;
+    if (G.state === 'play') {
+      G.run.laid++;
+      if (G.rushT > 0) {
+        d.gold = true;
+        if (G.run.laid % 2 === 0) { G.run.coins += G.mods.coinMult; addParticle({ x, y, vy: -60, life: 0.5, size: 3, color: C.gold, round: true }); }
+      }
+    }
     // Crossing your own standing line: when that older domino falls it also knocks this one,
     // and the chain jumps ahead to here.
     for (let k = G.minStanding; k <= j - 4; k++) {
@@ -299,7 +467,8 @@
       const last = lastDom();
       const dx = p.x - last.x, dy = p.y - last.y, d = Math.hypot(dx, dy);
       if (d < SP) return;
-      const free = G.sprint > 0 || G.state === 'title';
+      let free = G.sprint > 0 || G.rushT > 0 || demo();
+      if (!free && G.mods.freeEvery && (G.run.laid + 1) % G.mods.freeEvery === 0) free = true; // Thrifty perk
       if (!free && G.stock < 1) {
         const k = (SP - 0.01) / d;
         p.x = last.x + dx * k; p.y = last.y + dy * k;
@@ -321,7 +490,6 @@
       const jump = i - G.front;
       G.front = i;
       if (viaShortcut && G.state === 'play' && jump > 2) {
-        G.stats.shortcuts++;
         addText('CHAIN JUMPED ' + jump + '!', d.x, d.y - 20, '#ff8a9d', 17);
         addShake(6);
       }
@@ -343,8 +511,8 @@
     }
     if (G.chainPause > 0) { G.chainPause -= dt; return; }
     let rate;
-    if (G.state === 'title') rate = 5.1 * (lead() > 7 ? 1.25 : 0.8); // the demo keeps the chain close behind
-    else rate = (TUNE.chainRate(G.t) + Math.max(0, lead() - TUNE.leash) * TUNE.leashPull) * (G.slow > 0 ? TUNE.slowMult : 1);
+    if (demo()) rate = 5.1 * (lead() > 7 ? 1.25 : 0.8); // the demo keeps the chain close behind
+    else rate = (TUNE.chainRate(G.t) * G.mods.chainSlow + Math.max(0, lead() - TUNE.leash) * TUNE.leashPull) * (G.slow > 0 ? TUNE.slowMult : 1);
 
     for (let n = G.falling.length - 1; n >= 0; n--) {
       const i = G.falling[n], d = G.doms[i];
@@ -372,7 +540,7 @@
   }
 
   function caught() {
-    if (G.state === 'title') { goTitle(); return; }
+    if (demo()) { const s = G.state; resetWorld(); G.state = s; G.chainDelay = 0.6; return; }
     if (G.shield) {
       G.shield = false;
       G.chainPause = TUNE.shieldPause;
@@ -391,12 +559,12 @@
     p.dead = true;
     G.state = 'dead'; G.deadT = 0; G.timeScale = 0.3;
     stick.active = false;
+    G.choosing = null;
     addShake(16); G.flash = 0.55; G.flashColor = '255,60,90';
     Sound.die(); vibrate(120);
-    burstAt(p.x, p.y, C.player, 22, 300);
-    G.final = { score: G.laid, time: G.t, speed: chainMult() };
-    G.newBest = G.laid > G.best;
-    if (G.newBest) { G.best = G.laid; store.set('knockoff.best', G.best); }
+    burstAt(p.x, p.y, runnerDef().body, 22, 300);
+    G.final = { score: G.run.laid, time: G.t, speed: chainMult(), coins: G.run.coins };
+    endRun();
   }
 
   // ------------------------------------------------------------------ pickups on the endless floor
@@ -408,9 +576,17 @@
         if (G.chunks.has(key)) continue;
         G.chunks.add(key);
         if (Math.random() < TUNE.crateChance) addItem('crate', i, j);
-        if (Math.random() < TUNE.powerChance) addItem(pick(['sprint', 'slow', 'shield']), i, j);
+        if (Math.random() < TUNE.powerChance * G.mods.powerChance) addItem(pick(['sprint', 'slow', 'shield']), i, j);
+        const lines = randi(TUNE.coinLines[0], TUNE.coinLines[1]);
+        for (let k = 0; k < lines; k++) addCoinLine(i, j);
       }
     }
+  }
+
+  function crateSize() {
+    let r = Math.random();
+    for (const k of ['s', 'm', 'l']) { r -= TUNE.crates[k].weight; if (r <= 0) return k; }
+    return 's';
   }
 
   function addItem(type, i, j) {
@@ -419,35 +595,92 @@
       const x = (i + rand(0.08, 0.92)) * S, y = (j + rand(0.08, 0.92)) * S;
       if (Math.hypot(x, y) < 150) continue;
       if (G.items.some(o => Math.hypot(o.x - x, o.y - y) < 90)) continue;
-      G.items.push({ type, x, y, t: rand(0, 6), rot: rand(-0.3, 0.3) });
+      G.items.push({ type, x, y, t: rand(0, 6), rot: rand(-0.3, 0.3), size: type === 'crate' ? crateSize() : null });
       return;
+    }
+  }
+
+  function addCoinLine(i, j) {
+    const S = TUNE.chunk;
+    let x = (i + rand(0.1, 0.9)) * S, y = (j + rand(0.1, 0.9)) * S, a = rand(0, Math.PI * 2);
+    const n = randi(TUNE.coinsPerLine[0], TUNE.coinsPerLine[1]), bend = rand(-0.2, 0.2);
+    for (let k = 0; k < n; k++) {
+      if (Math.hypot(x, y) > 110) G.coins.push({ x, y, ph: k * 0.45, pulled: false });
+      x += Math.cos(a) * 26; y += Math.sin(a) * 26; a += bend;
     }
   }
 
   function collect(it) {
     if (it.type === 'crate') {
-      G.stock = Math.min(TUNE.maxStock, G.stock + TUNE.crate);
-      G.stats.crates++;
-      addText('+' + TUNE.crate + ' DOMINOES', it.x, it.y - 18, C.gold, 17);
-      burstAt(it.x, it.y, C.woodLight, 16, 240);
+      const c = TUNE.crates[it.size];
+      G.stock = Math.min(maxStock(), G.stock + c.value);
+      G.run.crates++;
+      if (it.size === 'l') G.run.bigCrates++;
+      addText('+' + c.value + ' DOMINOES', it.x, it.y - 18, C.gold, it.size === 'l' ? 20 : 16);
+      burstAt(it.x, it.y, C.woodLight, 10 + c.value / 3, 240);
       Sound.crate();
-      if (G.stats.crates === 1) hint('The more dominoes you carry, the faster you run.', 'crate', 3.5);
+      addRush(c.rush);
+      if (G.run.crates === 1) hint('The more dominoes you carry, the faster you run.', 'crate', 3.5);
     } else {
       const P = POWERS[it.type];
-      if (it.type === 'sprint') G.sprint = TUNE.sprintTime;
-      if (it.type === 'slow') G.slow = TUNE.slowTime;
+      if (it.type === 'sprint') G.sprint = TUNE.sprintTime * G.mods.powerTime;
+      if (it.type === 'slow') G.slow = TUNE.slowTime * G.mods.powerTime;
       if (it.type === 'shield') G.shield = true;
-      G.stats.powers++;
+      G.run.powers++;
       showBanner(P.name + '!', P.desc, 1.6);
       burstAt(it.x, it.y, P.color.base, 22, 280);
       Sound.power();
+      addRush(TUNE.rushPower);
     }
   }
+
+  function updatePickups(dt) {
+    const p = G.player;
+    for (let i = G.items.length - 1; i >= 0; i--) {
+      const it = G.items[i];
+      const r = (PLAYER_R + (it.type === 'crate' ? TUNE.crates[it.size].half + 2 : 17)) * G.mods.pickup;
+      if (Math.hypot(it.x - p.x, it.y - p.y) < r) { G.items.splice(i, 1); collect(it); }
+    }
+    const grab = (PLAYER_R + 10) * G.mods.pickup, mag = G.mods.magnet;
+    for (let i = G.coins.length - 1; i >= 0; i--) {
+      const c = G.coins[i];
+      const dx = p.x - c.x, dy = p.y - c.y, d = Math.hypot(dx, dy);
+      if (d < grab) {
+        G.coins.splice(i, 1);
+        G.run.coins += G.mods.coinMult;
+        addParticle({ x: c.x, y: c.y, vy: -50, life: 0.4, size: 3, color: C.gold, round: true });
+        Sound.coin();
+        addRush(TUNE.rushCoin);
+        continue;
+      }
+      if (c.pulled || (mag > 0 && d < mag)) { // magnet
+        c.pulled = true;
+        const s = Math.min(d, 650 * dt);
+        c.x += (dx / d) * s; c.y += (dy / d) * s;
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------ rewarded ads
+  // Placeholder: this prototype fakes a 3-second ad. Plug the real ad SDK (AdMob, AppLovin, ...) in here.
+  const Ads = {
+    showRewarded(rewardText, onReward) { G.ad = { t: 0, len: 3, rewardText, onReward, done: false }; stick.active = false; },
+  };
 
   // ------------------------------------------------------------------ input
   const keys = new Set();
   const stick = { active: false, id: null, bx: 0, by: 0, x: 0, y: 0 };
   const STICK_R = 46;
+  let buttons = [];         // tappable areas, collected while drawing each frame (labels help testing)
+
+  function addButton(x, y, w, h, onTap, label) { buttons.push({ x, y, w, h, onTap, label }); }
+  function hitButton(px, py) {
+    for (let i = buttons.length - 1; i >= 0; i--) {
+      const b = buttons[i];
+      if (px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h) return b;
+    }
+    return null;
+  }
 
   function inputVector() {
     let x = 0, y = 0;
@@ -463,22 +696,19 @@
     return { x: 0, y: 0, m: 0 };
   }
 
-  // The demo walker behind the title screen weaves but never doubles back.
+  // The demo walker behind the menus weaves but never doubles back.
   function botInput() {
     const a = -Math.PI / 2 + Math.sin(G.clock * 0.45) * 0.95 + Math.sin(G.clock * 1.25) * 0.3;
     return { x: Math.cos(a), y: Math.sin(a), m: 0.75 };
   }
 
-  const muteBtn = () => ({ x: 36, y: L.top + 38, r: 20 });
-
   canvas.addEventListener('pointerdown', e => {
     e.preventDefault();
     Sound.init();
-    const x = e.clientX, y = e.clientY, m = muteBtn();
-    if (Math.hypot(x - m.x, y - m.y) < m.r + 8) { Sound.toggle(); return; }
-    if (G.paused) { G.paused = false; return; }
-    if (G.state === 'title') startGame();
-    else if (G.state === 'dead') { if (G.deadT > 0.9) startGame(); else return; }
+    const x = e.clientX, y = e.clientY;
+    const b = hitButton(x, y);
+    if (b) { b.onTap(); return; }
+    if (G.ad || G.choosing || G.paused || G.state !== 'play') return;
     Object.assign(stick, { active: true, id: e.pointerId, bx: x, by: y, x, y });
     try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
   });
@@ -497,6 +727,12 @@
   const MOVE_KEYS = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'KeyA', 'KeyD', 'KeyW', 'KeyS'];
   window.addEventListener('keydown', e => {
     Sound.init();
+    if (G.ad) return;
+    if (G.choosing && G.choosing.t > 0.35 && /^Digit[123]$/.test(e.code)) {
+      const p = G.choosing.options[+e.code.slice(5) - 1];
+      if (p) choosePerk(p);
+      return;
+    }
     if (MOVE_KEYS.includes(e.code)) {
       e.preventDefault();
       keys.add(e.code);
@@ -507,7 +743,10 @@
       if (G.paused) G.paused = false;
       else if (G.state === 'title' || (G.state === 'dead' && G.deadT > 0.9)) startGame();
     } else if (e.code === 'KeyM') Sound.toggle();
-    else if (e.code === 'KeyP' || e.code === 'Escape') { if (G.state === 'play') G.paused = !G.paused; }
+    else if (e.code === 'KeyP' || e.code === 'Escape') {
+      if (G.state === 'play' && !G.choosing) G.paused = !G.paused;
+      else if (G.state === 'shop' || (G.state === 'dead' && G.deadT > 0.9)) goTitle();
+    }
   });
   window.addEventListener('keyup', e => keys.delete(e.code));
   window.addEventListener('blur', () => { keys.clear(); stick.active = false; });
@@ -525,10 +764,11 @@
     p.speedMult += (target - p.speedMult) * (1 - Math.exp(-dt * 4));
     if (p.moving) {
       p.fx = inp.x; p.fy = inp.y;
-      const sp = PLAYER_SPEED * p.speedMult * (G.sprint > 0 ? TUNE.sprintMult : 1) * inp.m;
+      const boost = (G.sprint > 0 ? TUNE.sprintMult : 1) * (G.rushT > 0 ? TUNE.rushSpeed : 1);
+      const sp = PLAYER_SPEED * p.speedMult * G.mods.speed * boost * inp.m;
       p.x += inp.x * sp * dt; p.y += inp.y * sp * dt;
       p.walk += dt * 14 * p.speedMult;
-      if (G.sprint > 0 && Math.random() < dt * 30) addParticle({ x: p.x + rand(-6, 6), y: p.y + rand(-6, 6), life: 0.3, size: 3, color: C.gold, round: true });
+      if ((G.sprint > 0 || G.rushT > 0) && Math.random() < dt * 30) addParticle({ x: p.x + rand(-6, 6), y: p.y + rand(-6, 6), life: 0.3, size: 3, color: C.gold, round: true });
       else if (p.speedMult > 1.1 && Math.random() < dt * 60 * (p.speedMult - 1)) {
         addParticle({ x: p.x - p.fx * 12 + rand(-7, 7), y: p.y - p.fy * 12 + rand(-7, 7), vx: -p.fx * 60, vy: -p.fy * 60, life: 0.3, size: 2.2, color: 'rgba(255,255,255,0.75)', round: true });
       }
@@ -537,18 +777,15 @@
     if (G.state !== 'play') return;
 
     // making new dominoes: a bit faster while you stand still
-    if (G.stock < TUNE.maxStock) {
-      G.genProg += dt * (p.moving ? TUNE.genMoving : TUNE.genIdle);
+    if (G.stock < maxStock()) {
+      G.genProg += dt * (p.moving ? TUNE.genMoving * G.mods.genMoving : TUNE.genIdle * G.mods.genIdle);
       while (G.genProg >= 1) { G.genProg -= 1; G.stock++; }
     } else G.genProg = 0;
     if (G.tethered && G.stock < 1 && !G.seen.empty) {
       Sound.empty();
       hint('Out of dominoes! Stand still to make them faster.', 'empty', 4);
     }
-    for (let i = G.items.length - 1; i >= 0; i--) {
-      const it = G.items[i];
-      if (Math.hypot(it.x - p.x, it.y - p.y) < PLAYER_R + 17) { G.items.splice(i, 1); collect(it); }
-    }
+    updatePickups(dt);
   }
 
   function update(dtReal) {
@@ -557,24 +794,35 @@
     const dt = dtReal * G.timeScale;
     if (G.banner) { G.banner.t += dtReal; if (G.banner.t > G.banner.life) G.banner = null; }
     if (G.hint) { G.hint.t += dtReal; if (G.hint.t > G.hint.life) G.hint = null; }
+    if (G.toasts.length) { G.toasts[0].t += dtReal; if (G.toasts[0].t > G.toasts[0].life) G.toasts.shift(); }
+    if (G.deny) { G.deny.t -= dtReal; if (G.deny.t <= 0) G.deny = null; }
+    if (G.ad) { G.ad.t += dtReal; return; }
+    if (G.choosing) { G.choosing.t += dtReal; return; }
     G.shake *= Math.exp(-dtReal * 11);
     G.flash = Math.max(0, G.flash - dtReal * 1.6);
+    if (G.resetArm > 0) G.resetArm = Math.max(0, G.resetArm - dtReal);
     if (G.paused) return;
 
     if (G.state === 'play') {
       G.t += dt;
       if (G.sprint > 0) G.sprint = Math.max(0, G.sprint - dt);
       if (G.slow > 0) G.slow = Math.max(0, G.slow - dt);
+      if (G.rushT > 0) G.rushT = Math.max(0, G.rushT - dt);
+      else G.rush = Math.max(0, G.rush - TUNE.rushDecay * dt);
       updatePlayer(dt, inputVector());
       updateChain(dt);
       ensureItems();
-      if (G.chainOn && chainMult() >= G.nextFaster) {
-        showBanner('FASTER!', 'The chain now falls x' + G.nextFaster.toFixed(1) + ' as fast');
-        G.nextFaster += 0.5;
-        Sound.faster();
+      if (G.state === 'play') {
+        if (G.chainOn && chainMult() >= G.nextFaster) {
+          showBanner('FASTER!', 'The chain now falls x' + G.nextFaster.toFixed(1) + ' as fast');
+          G.nextFaster += 0.5;
+          Sound.faster();
+        }
+        if (G.chainOn && G.t > 8 && lead() <= 5) hint('The chain is close! Grab crates for more dominoes.', 'close', 4);
+        checkMissions();
+        maybeOfferPerk();
       }
-      if (G.state === 'play' && G.chainOn && G.t > 8 && lead() <= 5) hint('The chain is close! Grab crates for +25 dominoes.', 'close', 4);
-    } else if (G.state === 'title') {
+    } else if (demo()) {
       updatePlayer(dt, botInput());
       updateChain(dt);
     } else if (G.state === 'dead') {
@@ -615,7 +863,7 @@
     }
   }
 
-  // ------------------------------------------------------------------ drawing: world
+  // ------------------------------------------------------------------ drawing: pieces shared by world and menus
   const PIP_SPOTS = { C: [0, 0], TL: [-1, -1], TR: [1, -1], ML: [-1, 0], MR: [1, 0], BL: [-1, 1], BR: [1, 1] };
   const PIP_LAYOUT = [[], ['C'], ['TL', 'BR'], ['TL', 'C', 'BR'], ['TL', 'TR', 'BL', 'BR'], ['TL', 'TR', 'C', 'BL', 'BR'], ['TL', 'TR', 'ML', 'MR', 'BL', 'BR']];
 
@@ -628,79 +876,168 @@
     }
   }
 
-  function view() {
-    const z = L.zoom * G.camZoom, hw = L.W / 2 / z + 60, hh = L.H / 2 / z + 60;
-    return { x0: G.cam.x - hw, y0: G.cam.y - hh, x1: G.cam.x + hw, y1: G.cam.y + hh };
+  // A domino lying flat, long side along x, inside (x, y, w, h). Used by the menus.
+  function drawTile(x, y, w, h, P, pips) {
+    const r = h * 0.22, depth = Math.max(2, h * 0.12);
+    ctx.fillStyle = P.dark; rr(ctx, x, y + depth, w, h - depth, r); ctx.fill();
+    ctx.fillStyle = P.base; rr(ctx, x, y, w, h - depth, r); ctx.fill();
+    ctx.strokeStyle = P.line || P.dark; ctx.lineWidth = Math.max(1.2, h * 0.06);
+    ctx.beginPath(); ctx.moveTo(x + w / 2, y + h * 0.18); ctx.lineTo(x + w / 2, y + h * 0.7); ctx.stroke();
+    const hs = Math.min(w / 2, h - depth);
+    drawPips(x + w * 0.25, y + (h - depth) / 2, hs, pips[0], P.pip || '#fff');
+    drawPips(x + w * 0.75, y + (h - depth) / 2, hs, pips[1], P.pip || '#fff');
   }
 
-  function drawGround(v) {
-    ctx.fillStyle = C.ground;
-    ctx.fillRect(v.x0, v.y0, v.x1 - v.x0, v.y1 - v.y0);
-    const T = 160;
-    ctx.fillStyle = C.ground2;
-    for (let i = Math.floor(v.x0 / T); i <= Math.floor(v.x1 / T); i++) {
-      for (let j = Math.floor(v.y0 / T); j <= Math.floor(v.y1 / T); j++) if ((i + j) & 1) ctx.fillRect(i * T, j * T, T, T);
-    }
-    ctx.fillStyle = C.dot;
-    const S = 40;
-    for (let x = Math.floor(v.x0 / S) * S; x <= v.x1; x += S) {
-      for (let y = Math.floor(v.y0 / S) * S; y <= v.y1; y += S) ctx.fillRect(x - 1.5, y - 1.5, 3, 3);
-    }
-  }
-
-  // One domino of your line, seen from above: a thin bar while it stands, a full tile once it has fallen.
-  function drawDom(d) {
-    const P = DOMINO_COLORS[d.color];
-    const th = d.state === 0 ? 0 : clamp(d.prog / 1.6, 0, 1);
-    const a = th * th * Math.PI / 2, sn = Math.sin(a), cn = Math.cos(a);
-    const face = DOM_H * sn, len = face + DOM_T * cn, rad = DOM_T * 0.45, A = DOM_W;
-    const pop = d.state === 0 ? easeOutBack(clamp((G.clock - d.born) / 0.18, 0, 1)) : 1;
+  function drawCoin(x, y, r, spin) {
     ctx.save();
-    ctx.translate(d.x, d.y);
-    ctx.rotate(Math.atan2(d.dy, d.dx));
-    if (pop < 1) ctx.scale(pop, pop);
-    if (d.state !== 2) { ctx.fillStyle = 'rgba(4,6,28,0.32)'; rr(ctx, 2, -A / 2 + 3, len + DOM_H * 0.3 * cn, A, rad); ctx.fill(); }
-    ctx.fillStyle = P.dark; rr(ctx, 0, -A / 2, len, A, rad); ctx.fill();
-    if (face > 1) {
-      ctx.globalAlpha = 0.35 + 0.65 * sn;
-      ctx.fillStyle = P.base; rr(ctx, 0, -A / 2, face, A, rad); ctx.fill();
-      ctx.globalAlpha = 1;
-    }
-    if (DOM_T * cn > 0.6) { ctx.fillStyle = P.light; rr(ctx, face, -A / 2, DOM_T * cn, A, rad); ctx.fill(); }
-    if (sn > 0.75) {
-      ctx.globalAlpha = (sn - 0.75) / 0.25;
-      ctx.strokeStyle = P.dark; ctx.lineWidth = 1.3; ctx.lineCap = 'round';
-      ctx.beginPath(); ctx.moveTo(face / 2, -A * 0.32); ctx.lineTo(face / 2, A * 0.32); ctx.stroke();
-      const hs = Math.min(face / 2, A);
-      drawPips(face * 0.25, 0, hs, d.pips[0], '#fff');
-      drawPips(face * 0.75, 0, hs, d.pips[1], '#fff');
-      ctx.globalAlpha = 1;
-    }
+    ctx.translate(x, y);
+    if (spin != null) ctx.scale(Math.max(0.2, Math.abs(Math.cos(spin))), 1);
+    ctx.fillStyle = C.goldDark; ctx.beginPath(); ctx.arc(0, r * 0.2, r, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = C.gold; ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = 'rgba(160,110,10,0.55)'; ctx.lineWidth = Math.max(1, r * 0.16);
+    ctx.beginPath(); ctx.arc(0, 0, r * 0.6, 0, Math.PI * 2); ctx.stroke();
+    ctx.fillStyle = '#fff6c4'; ctx.beginPath(); ctx.arc(-r * 0.32, -r * 0.32, r * 0.24, 0, Math.PI * 2); ctx.fill();
     ctx.restore();
   }
 
-  function drawDominoes(v) {
-    const start = Math.max(0, G.doms.length - 1600);
-    const inView = d => d.x > v.x0 && d.x < v.x1 && d.y > v.y0 && d.y < v.y1;
-    for (let i = start; i < G.doms.length; i++) { const d = G.doms[i]; if (d.state === 2 && inView(d)) drawDom(d); }
-    for (let i = Math.max(start, G.minStanding); i < G.doms.length; i++) { const d = G.doms[i]; if (d.state !== 2 && inView(d)) drawDom(d); }
+  // A character seen from above, facing (fx, fy). Ears and antennas sit behind the head.
+  function drawRunner(def, x, y, R, fx, fy, blink) {
+    const nx = -fy, ny = fx, ang = Math.atan2(fy, fx);
+    const at = (f, n) => [x + fx * f * R + nx * n * R, y + fy * f * R + ny * n * R];
+    for (const s of [-1, 1]) {
+      if (def.ears === 'long') {
+        const [ex, ey] = at(-0.95, s * 0.42);
+        ctx.save(); ctx.translate(ex, ey); ctx.rotate(ang - s * 0.25);
+        ctx.fillStyle = def.shade; ctx.beginPath(); ctx.ellipse(0, 0, R * 0.8, R * 0.32, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = def.body; ctx.beginPath(); ctx.ellipse(0, 0, R * 0.74, R * 0.26, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = def.inner; ctx.beginPath(); ctx.ellipse(-R * 0.05, 0, R * 0.52, R * 0.12, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+      } else if (def.ears === 'round') {
+        const [ex, ey] = at(-0.5, s * 0.72);
+        ctx.fillStyle = def.shade; ctx.beginPath(); ctx.arc(ex, ey, R * 0.38, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = def.inner; ctx.beginPath(); ctx.arc(ex, ey, R * 0.2, 0, Math.PI * 2); ctx.fill();
+      } else if (def.ears === 'pointy') {
+        const a = at(-1.05, s * 0.78), b = at(-0.25, s * 1.0), c = at(-0.6, s * 0.2);
+        ctx.fillStyle = def.shade;
+        ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.lineTo(c[0], c[1]); ctx.closePath(); ctx.fill();
+        const a2 = at(-0.85, s * 0.72), b2 = at(-0.4, s * 0.85), c2 = at(-0.58, s * 0.42);
+        ctx.fillStyle = def.inner;
+        ctx.beginPath(); ctx.moveTo(a2[0], a2[1]); ctx.lineTo(b2[0], b2[1]); ctx.lineTo(c2[0], c2[1]); ctx.closePath(); ctx.fill();
+      }
+    }
+    if (def.ears === 'antenna') {
+      const [ax, ay] = at(-0.55, 0), [bx, by] = at(-1.35, 0);
+      ctx.strokeStyle = def.shade; ctx.lineWidth = Math.max(1.5, R * 0.12);
+      ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
+      ctx.fillStyle = '#ff5d5d'; ctx.beginPath(); ctx.arc(bx, by, R * 0.18, 0, Math.PI * 2); ctx.fill();
+    }
+    const grd = ctx.createRadialGradient(x - R * 0.35, y - R * 0.4, R * 0.1, x, y, R * 1.05);
+    grd.addColorStop(0, '#ffffff'); grd.addColorStop(0.55, def.body); grd.addColorStop(1, def.shade);
+    ctx.fillStyle = grd;
+    ctx.beginPath(); ctx.arc(x, y, R, 0, Math.PI * 2); ctx.fill();
+    ctx.lineWidth = Math.max(1, R * 0.09); ctx.strokeStyle = 'rgba(60,40,20,0.3)'; ctx.stroke();
+    for (const s of [-1, 1]) {
+      if (def.ears === 'frog') {
+        const [ex, ey] = at(0.2, s * 0.55);
+        ctx.fillStyle = def.shade; ctx.beginPath(); ctx.arc(ex, ey, R * 0.36, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(ex, ey, R * 0.28, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = C.ink; ctx.beginPath(); ctx.arc(ex + fx * R * 0.1, ey + fy * R * 0.1, blink ? R * 0.04 : R * 0.13, 0, Math.PI * 2); ctx.fill();
+        continue;
+      }
+      const [ex, ey] = at(0.3, s * 0.32);
+      if (def.eyes === 'led') {
+        ctx.fillStyle = '#39f5ff'; rr(ctx, ex - R * 0.11, ey - R * 0.11, R * 0.22, blink ? R * 0.06 : R * 0.22, R * 0.04); ctx.fill();
+        continue;
+      }
+      ctx.fillStyle = C.ink;
+      ctx.beginPath(); ctx.arc(ex, ey, blink ? R * 0.05 : R * 0.13, 0, Math.PI * 2); ctx.fill();
+      if (!blink) { ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(ex - R * 0.04, ey - R * 0.05, R * 0.045, 0, Math.PI * 2); ctx.fill(); }
+    }
   }
 
-  // Red dashed links show where the chain will jump across your line.
-  function drawShortcuts() {
+  // Small icons for perks and upgrades, drawn around (0, 0) in a box of size s.
+  function drawGlyph(name, s) {
     ctx.save();
-    ctx.setLineDash([4, 4]);
-    ctx.lineDashOffset = -G.clock * 20;
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = C.danger;
-    ctx.globalAlpha = 0.55 + 0.45 * Math.sin(G.clock * 8);
-    for (let j = G.minStanding; j < G.doms.length; j++) {
-      const d = G.doms[j];
-      if (d.hitBy < 0 || d.state !== 0) continue;
-      const o = G.doms[d.hitBy];
-      if (o.state !== 0) continue;
-      ctx.beginPath(); ctx.moveTo(o.x, o.y); ctx.lineTo(d.x, d.y); ctx.stroke();
-      ctx.beginPath(); ctx.arc(d.x, d.y, 11, 0, Math.PI * 2); ctx.stroke();
+    ctx.fillStyle = C.ink; ctx.strokeStyle = C.ink; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    const lw = s * 0.12;
+    ctx.lineWidth = lw;
+    const poly = (pts, fill) => { ctx.beginPath(); pts.forEach((p, i) => (i ? ctx.lineTo(p[0] * s, p[1] * s) : ctx.moveTo(p[0] * s, p[1] * s))); if (fill) { ctx.closePath(); ctx.fill(); } else ctx.stroke(); };
+    switch (name) {
+      case 'magnet':
+        ctx.lineWidth = s * 0.2;
+        ctx.beginPath(); ctx.arc(0, 0, s * 0.26, 0, Math.PI); ctx.moveTo(-s * 0.26, 0); ctx.lineTo(-s * 0.26, -s * 0.3); ctx.moveTo(s * 0.26, 0); ctx.lineTo(s * 0.26, -s * 0.3); ctx.stroke();
+        ctx.fillStyle = '#ff5d5d'; ctx.fillRect(-s * 0.37, -s * 0.44, s * 0.22, s * 0.16); ctx.fillRect(s * 0.15, -s * 0.44, s * 0.22, s * 0.16);
+        break;
+      case 'still':
+        ctx.fillRect(-s * 0.26, -s * 0.3, s * 0.17, s * 0.6); ctx.fillRect(s * 0.09, -s * 0.3, s * 0.17, s * 0.6);
+        break;
+      case 'move':
+        poly([[-0.32, -0.28], [-0.06, 0], [-0.32, 0.28]]); poly([[0.02, -0.28], [0.28, 0], [0.02, 0.28]]);
+        break;
+      case 'feet':
+        ctx.beginPath(); ctx.arc(s * 0.16, 0, s * 0.2, 0, Math.PI * 2); ctx.fill();
+        poly([[-0.42, -0.16], [-0.12, -0.16]]); poly([[-0.48, 0], [-0.1, 0]]); poly([[-0.42, 0.16], [-0.12, 0.16]]);
+        break;
+      case 'stack':
+        for (let i = 0; i < 3; i++) { rr(ctx, -s * 0.34 + i * s * 0.05, -s * 0.34 + i * s * 0.22, s * 0.62, s * 0.18, s * 0.05); ctx.fill(); }
+        break;
+      case 'pocket':
+        rr(ctx, -s * 0.34, -s * 0.22, s * 0.68, s * 0.6, s * 0.12); ctx.stroke();
+        poly([[-0.34, -0.06], [0.34, -0.06]]);
+        rr(ctx, -s * 0.08, -s * 0.46, s * 0.16, s * 0.34, s * 0.04); ctx.fill();
+        break;
+      case 'tag':
+        poly([[-0.4, -0.1], [-0.1, -0.4], [0.38, -0.4], [0.38, 0.1], [0.08, 0.4]], true);
+        ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(s * 0.2, -s * 0.22, s * 0.07, 0, Math.PI * 2); ctx.fill();
+        break;
+      case 'arms':
+        ctx.beginPath(); ctx.arc(0, 0, s * 0.12, 0, Math.PI * 2); ctx.fill();
+        for (let i = 0; i < 4; i++) {
+          ctx.save(); ctx.rotate(i * Math.PI / 2);
+          poly([[0.22, 0], [0.44, 0]]); poly([[0.34, -0.1], [0.45, 0], [0.34, 0.1]]);
+          ctx.restore();
+        }
+        break;
+      case 'clover':
+        for (const [cx, cy] of [[0, -0.18], [0.18, 0], [0, 0.18], [-0.18, 0]]) { ctx.beginPath(); ctx.arc(cx * s, cy * s, s * 0.16, 0, Math.PI * 2); ctx.fill(); }
+        poly([[0.05, 0.12], [0.3, 0.44]]);
+        break;
+      case 'battery':
+        rr(ctx, -s * 0.36, -s * 0.2, s * 0.64, s * 0.4, s * 0.06); ctx.stroke();
+        ctx.fillRect(s * 0.3, -s * 0.09, s * 0.08, s * 0.18);
+        ctx.fillRect(-s * 0.26, -s * 0.1, s * 0.14, s * 0.2); ctx.fillRect(-s * 0.08, -s * 0.1, s * 0.14, s * 0.2);
+        break;
+      case 'coin':
+        ctx.beginPath(); ctx.arc(0, 0, s * 0.36, 0, Math.PI * 2); ctx.stroke();
+        ctx.font = Math.round(s * 0.42) + 'px ' + FONT_DISPLAY; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText('2x', 0, s * 0.02);
+        break;
+      case 'weight':
+        poly([[-0.34, 0.38], [-0.22, -0.06], [0.22, -0.06], [0.34, 0.38]], true);
+        ctx.beginPath(); ctx.arc(0, -s * 0.2, s * 0.14, Math.PI, 0); ctx.stroke();
+        break;
+      case 'flame':
+        ctx.beginPath();
+        ctx.moveTo(s * 0.06, -s * 0.5);
+        ctx.bezierCurveTo(s * 0.12, -s * 0.25, s * 0.4, -s * 0.12, s * 0.32, s * 0.18);
+        ctx.bezierCurveTo(s * 0.28, s * 0.4, s * 0.12, s * 0.46, 0, s * 0.46);
+        ctx.bezierCurveTo(-s * 0.18, s * 0.46, -s * 0.34, s * 0.34, -s * 0.32, s * 0.12);
+        ctx.bezierCurveTo(-s * 0.3, -s * 0.06, -s * 0.2, -s * 0.12, -s * 0.18, -s * 0.28);
+        ctx.bezierCurveTo(-s * 0.06, -s * 0.14, -s * 0.02, -s * 0.2, s * 0.06, -s * 0.5);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(255,255,255,0.85)';
+        ctx.beginPath();
+        ctx.moveTo(0, -s * 0.02);
+        ctx.bezierCurveTo(s * 0.14, s * 0.1, s * 0.16, s * 0.34, 0, s * 0.34);
+        ctx.bezierCurveTo(-s * 0.14, s * 0.34, -s * 0.14, s * 0.14, 0, -s * 0.02);
+        ctx.fill();
+        break;
+      case 'gear':
+        for (let i = 0; i < 8; i++) { ctx.save(); ctx.rotate(i * Math.PI / 4); ctx.fillRect(-s * 0.07, -s * 0.44, s * 0.14, s * 0.16); ctx.restore(); }
+        ctx.beginPath(); ctx.arc(0, 0, s * 0.3, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(0, 0, s * 0.11, 0, Math.PI * 2); ctx.fill();
+        break;
+      default: drawPowerIcon(name, s);
     }
     ctx.restore();
   }
@@ -723,27 +1060,132 @@
     }
   }
 
+  function outlined(text, x, y, size, fill, lw) {
+    ctx.font = size + 'px ' + FONT_DISPLAY;
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = lw || size * 0.22;
+    ctx.strokeStyle = C.ink;
+    ctx.strokeText(text, x, y);
+    ctx.fillStyle = fill;
+    ctx.fillText(text, x, y);
+  }
+
+  function wrap(text, maxW) {
+    const words = String(text).split(' '), lines = [];
+    let line = '';
+    for (const w of words) {
+      const test = line ? line + ' ' + w : w;
+      if (ctx.measureText(test).width > maxW && line) { lines.push(line); line = w; } else line = test;
+    }
+    if (line) lines.push(line);
+    return lines;
+  }
+
+  // ------------------------------------------------------------------ drawing: world
+  function view() {
+    const z = L.zoom * G.camZoom, hw = L.W / 2 / z + 60, hh = L.H / 2 / z + 60;
+    return { x0: G.cam.x - hw, y0: G.cam.y - hh, x1: G.cam.x + hw, y1: G.cam.y + hh };
+  }
+  const inView = (v, x, y) => x > v.x0 && x < v.x1 && y > v.y0 && y < v.y1;
+
+  function drawGround(v) {
+    ctx.fillStyle = C.ground;
+    ctx.fillRect(v.x0, v.y0, v.x1 - v.x0, v.y1 - v.y0);
+    const T = 160;
+    ctx.fillStyle = C.ground2;
+    for (let i = Math.floor(v.x0 / T); i <= Math.floor(v.x1 / T); i++) {
+      for (let j = Math.floor(v.y0 / T); j <= Math.floor(v.y1 / T); j++) if ((i + j) & 1) ctx.fillRect(i * T, j * T, T, T);
+    }
+    ctx.fillStyle = C.dot;
+    const S = 40;
+    for (let x = Math.floor(v.x0 / S) * S; x <= v.x1; x += S) {
+      for (let y = Math.floor(v.y0 / S) * S; y <= v.y1; y += S) ctx.fillRect(x - 1.5, y - 1.5, 3, 3);
+    }
+  }
+
+  // One domino of your line, seen from above: a thin bar while it stands, a full tile once it has fallen.
+  function drawDom(d, cols) {
+    const P = d.gold ? GOLD_DOM : cols[d.color % cols.length];
+    const th = d.state === 0 ? 0 : clamp(d.prog / 1.6, 0, 1);
+    const a = th * th * Math.PI / 2, sn = Math.sin(a), cn = Math.cos(a);
+    const face = DOM_H * sn, len = face + DOM_T * cn, rad = DOM_T * 0.45, A = DOM_W;
+    const pop = d.state === 0 ? easeOutBack(clamp((G.clock - d.born) / 0.18, 0, 1)) : 1;
+    ctx.save();
+    ctx.translate(d.x, d.y);
+    ctx.rotate(Math.atan2(d.dy, d.dx));
+    if (pop < 1) ctx.scale(pop, pop);
+    if (d.state !== 2) { ctx.fillStyle = 'rgba(4,6,28,0.32)'; rr(ctx, 2, -A / 2 + 3, len + DOM_H * 0.3 * cn, A, rad); ctx.fill(); }
+    ctx.fillStyle = P.dark; rr(ctx, 0, -A / 2, len, A, rad); ctx.fill();
+    if (face > 1) {
+      ctx.globalAlpha = 0.35 + 0.65 * sn;
+      ctx.fillStyle = P.base; rr(ctx, 0, -A / 2, face, A, rad); ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+    if (DOM_T * cn > 0.6) { ctx.fillStyle = P.light; rr(ctx, face, -A / 2, DOM_T * cn, A, rad); ctx.fill(); }
+    if (sn > 0.75) {
+      ctx.globalAlpha = (sn - 0.75) / 0.25;
+      ctx.strokeStyle = P.line || P.dark; ctx.lineWidth = 1.3; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(face / 2, -A * 0.32); ctx.lineTo(face / 2, A * 0.32); ctx.stroke();
+      const hs = Math.min(face / 2, A);
+      drawPips(face * 0.25, 0, hs, d.pips[0], P.pip || '#fff');
+      drawPips(face * 0.75, 0, hs, d.pips[1], P.pip || '#fff');
+      ctx.globalAlpha = 1;
+    }
+    ctx.restore();
+  }
+
+  function drawDominoes(v) {
+    const cols = setColors();
+    const start = Math.max(0, G.doms.length - 1600);
+    for (let i = start; i < G.doms.length; i++) { const d = G.doms[i]; if (d.state === 2 && inView(v, d.x, d.y)) drawDom(d, cols); }
+    for (let i = Math.max(start, G.minStanding); i < G.doms.length; i++) { const d = G.doms[i]; if (d.state !== 2 && inView(v, d.x, d.y)) drawDom(d, cols); }
+  }
+
+  // Red dashed links show where the chain will jump across your line.
+  function drawShortcuts() {
+    ctx.save();
+    ctx.setLineDash([4, 4]);
+    ctx.lineDashOffset = -G.clock * 20;
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = C.danger;
+    ctx.globalAlpha = 0.55 + 0.45 * Math.sin(G.clock * 8);
+    for (let j = G.minStanding; j < G.doms.length; j++) {
+      const d = G.doms[j];
+      if (d.hitBy < 0 || d.state !== 0) continue;
+      const o = G.doms[d.hitBy];
+      if (o.state !== 0) continue;
+      ctx.beginPath(); ctx.moveTo(o.x, o.y); ctx.lineTo(d.x, d.y); ctx.stroke();
+      ctx.beginPath(); ctx.arc(d.x, d.y, 11, 0, Math.PI * 2); ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawCrate(size, rot, bob) {
+    const c = TUNE.crates[size], s = c.half;
+    ctx.rotate(rot);
+    ctx.scale(bob, bob);
+    ctx.fillStyle = 'rgba(4,6,28,0.35)'; rr(ctx, -s + 3, -s + 5, s * 2, s * 2, 4); ctx.fill();
+    ctx.fillStyle = C.wood; rr(ctx, -s, -s, s * 2, s * 2, 4); ctx.fill();
+    ctx.strokeStyle = C.woodDark; ctx.lineWidth = 2.5; rr(ctx, -s + 1.25, -s + 1.25, s * 2 - 2.5, s * 2 - 2.5, 3.5); ctx.stroke();
+    ctx.lineWidth = 2; ctx.globalAlpha = 0.55;
+    ctx.beginPath(); ctx.moveTo(-s + 4, -s + 4); ctx.lineTo(s - 4, s - 4); ctx.stroke();
+    if (size === 'l') { ctx.beginPath(); ctx.moveTo(s - 4, -s + 4); ctx.lineTo(-s + 4, s - 4); ctx.stroke(); }
+    ctx.globalAlpha = 1;
+    ctx.rotate(-rot);
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const fs = size === 'l' ? 19 : size === 'm' ? 15 : 12;
+    ctx.font = fs + 'px ' + FONT_DISPLAY; ctx.lineJoin = 'round'; ctx.lineWidth = fs * 0.28; ctx.strokeStyle = C.ink;
+    ctx.strokeText('+' + c.value, 0, 1); ctx.fillStyle = '#fff'; ctx.fillText('+' + c.value, 0, 1);
+  }
+
   function drawItems(v) {
     for (const it of G.items) {
-      if (it.x < v.x0 || it.x > v.x1 || it.y < v.y0 || it.y > v.y1) continue;
+      if (!inView(v, it.x, it.y)) continue;
       const bob = 1 + Math.sin(G.clock * 3 + it.t) * 0.05;
       ctx.save();
       ctx.translate(it.x, it.y);
-      if (it.type === 'crate') {
-        ctx.rotate(it.rot);
-        ctx.scale(bob, bob);
-        const s = 16;
-        ctx.fillStyle = 'rgba(4,6,28,0.35)'; rr(ctx, -s + 3, -s + 5, s * 2, s * 2, 4); ctx.fill();
-        ctx.fillStyle = C.wood; rr(ctx, -s, -s, s * 2, s * 2, 4); ctx.fill();
-        ctx.strokeStyle = C.woodDark; ctx.lineWidth = 2.5; rr(ctx, -s + 1.25, -s + 1.25, s * 2 - 2.5, s * 2 - 2.5, 3.5); ctx.stroke();
-        ctx.lineWidth = 2; ctx.globalAlpha = 0.55;
-        ctx.beginPath(); ctx.moveTo(-s + 4, -s + 4); ctx.lineTo(s - 4, s - 4); ctx.stroke();
-        ctx.globalAlpha = 1;
-        ctx.rotate(-it.rot);
-        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.font = '15px ' + FONT_DISPLAY; ctx.lineJoin = 'round'; ctx.lineWidth = 4; ctx.strokeStyle = C.ink;
-        ctx.strokeText('+' + TUNE.crate, 0, 1); ctx.fillStyle = '#fff'; ctx.fillText('+' + TUNE.crate, 0, 1);
-      } else {
+      if (it.type === 'crate') drawCrate(it.size, it.rot, bob);
+      else {
         const P = POWERS[it.type].color;
         const ring = mod(G.clock + it.t, 1.2) / 1.2;
         ctx.strokeStyle = P.base; ctx.globalAlpha = (1 - ring) * 0.8; ctx.lineWidth = 2;
@@ -757,20 +1199,25 @@
       }
       ctx.restore();
     }
+    for (const c of G.coins) if (inView(v, c.x, c.y)) drawCoin(c.x, c.y, 7, G.clock * 3 + c.ph);
   }
 
   function drawPlayer() {
-    const p = G.player, R = PLAYER_R;
+    const p = G.player, R = PLAYER_R, def = runnerDef();
     if (p.dead) { // flattened under the last domino
-      ctx.fillStyle = C.playerShade;
+      ctx.fillStyle = def.shade;
       ctx.beginPath(); ctx.ellipse(p.x, p.y + 2, R * 1.5, R * 0.5, 0, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = C.player;
+      ctx.fillStyle = def.body;
       ctx.beginPath(); ctx.ellipse(p.x, p.y, R * 1.35, R * 0.4, 0, 0, Math.PI * 2); ctx.fill();
       return;
     }
     const step = p.moving ? Math.abs(Math.sin(p.walk)) : 0;
     ctx.fillStyle = 'rgba(4,6,28,0.35)';
     ctx.beginPath(); ctx.ellipse(p.x + 2, p.y + 5, R * 0.95, R * 0.75, 0, 0, Math.PI * 2); ctx.fill();
+    if (G.mods.magnet > 0 && G.state === 'play') { // magnet reach
+      ctx.strokeStyle = 'rgba(255,213,74,0.18)'; ctx.lineWidth = 1.5; ctx.setLineDash([3, 6]);
+      ctx.beginPath(); ctx.arc(p.x, p.y, G.mods.magnet, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
+    }
     if (G.shield) {
       ctx.strokeStyle = POWERS.shield.color.light; ctx.lineWidth = 2.5;
       ctx.globalAlpha = 0.6 + 0.3 * Math.sin(G.clock * 5);
@@ -781,20 +1228,7 @@
     ctx.translate(p.x, p.y - step * 3);
     const sq = 1 + step * 0.06;
     ctx.scale(1 / sq, sq);
-    const grd = ctx.createRadialGradient(-R * 0.35, -R * 0.4, R * 0.1, 0, 0, R * 1.05);
-    grd.addColorStop(0, '#ffffff'); grd.addColorStop(0.55, C.player); grd.addColorStop(1, C.playerShade);
-    ctx.fillStyle = grd;
-    ctx.beginPath(); ctx.arc(0, 0, R, 0, Math.PI * 2); ctx.fill();
-    ctx.lineWidth = 1.2; ctx.strokeStyle = 'rgba(110,70,20,0.4)'; ctx.stroke();
-    const lx = p.fx * R * 0.3, ly = p.fy * R * 0.3;
-    const blink = mod(G.clock, 3.4) < 0.1;
-    for (const s of [-1, 1]) {
-      // eyes sit side by side across the way you're facing
-      const ex = lx - p.fy * s * R * 0.32, ey = ly + p.fx * s * R * 0.32;
-      ctx.fillStyle = C.ink;
-      ctx.beginPath(); ctx.arc(ex, ey, blink ? R * 0.05 : R * 0.13, 0, Math.PI * 2); ctx.fill();
-      if (!blink) { ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(ex - R * 0.04, ey - R * 0.05, R * 0.045, 0, Math.PI * 2); ctx.fill(); }
-    }
+    drawRunner(def, 0, 0, R, p.fx, p.fy, mod(G.clock, 3.4) < 0.1);
     ctx.restore();
     // pocket empty: a ring above you fills up while the next domino is being made
     if (G.state === 'play' && G.stock < 1) {
@@ -816,16 +1250,6 @@
     ctx.globalAlpha = 1;
   }
 
-  function outlined(text, x, y, size, fill, lw) {
-    ctx.font = size + 'px ' + FONT_DISPLAY;
-    ctx.lineJoin = 'round';
-    ctx.lineWidth = lw || size * 0.22;
-    ctx.strokeStyle = C.ink;
-    ctx.strokeText(text, x, y);
-    ctx.fillStyle = fill;
-    ctx.fillText(text, x, y);
-  }
-
   function drawTexts() {
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     for (const t of G.texts) {
@@ -839,24 +1263,67 @@
     ctx.globalAlpha = 1;
   }
 
-  // ------------------------------------------------------------------ drawing: HUD + screens
+  // ------------------------------------------------------------------ drawing: UI building blocks
   function worldToScreen(x, y) { const z = L.zoom * G.camZoom; return { x: (x - G.cam.x) * z + L.W / 2, y: (y - G.cam.y) * z + L.H / 2 }; }
   function leadColor(n) { return n > 14 ? DOMINO_COLORS[3] : n > 6 ? DOMINO_COLORS[2] : DOMINO_COLORS[0]; }
   function speedColor(m) { return m < 1.5 ? DOMINO_COLORS[3] : m < 2 ? DOMINO_COLORS[2] : m < 2.5 ? DOMINO_COLORS[1] : m < 3 ? DOMINO_COLORS[0] : DOMINO_COLORS[6]; }
 
-  function drawMute() {
-    const m = muteBtn();
+  // A chunky button. opts: fill, dark, color (text), size (font px), coin (draw a coin before the label), onTap, disabled
+  function button(x, y, w, h, label, opts) {
+    opts = opts || {};
+    const fill = opts.fill || C.ivory, dark = opts.dark || C.ivoryDark;
+    ctx.save();
+    ctx.globalAlpha *= opts.disabled ? 0.55 : 1;
+    ctx.fillStyle = dark; rr(ctx, x, y + 5, w, h, Math.min(20, h * 0.36)); ctx.fill();
+    ctx.fillStyle = fill; rr(ctx, x, y, w, h, Math.min(20, h * 0.36)); ctx.fill();
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = (opts.size || 20) + 'px ' + FONT_DISPLAY;
+    ctx.fillStyle = opts.color || C.ink;
+    if (opts.coin != null) {
+      const tw = ctx.measureText(label).width, r = (opts.size || 20) * 0.42, total = r * 2 + 6 + tw;
+      drawCoin(x + w / 2 - total / 2 + r, y + h / 2, r);
+      ctx.fillStyle = opts.color || C.ink;
+      ctx.textAlign = 'left';
+      ctx.fillText(label, x + w / 2 - total / 2 + r * 2 + 6, y + h / 2 + 1);
+    } else ctx.fillText(label, x + w / 2, y + h / 2 + 1);
+    ctx.restore();
+    if (opts.onTap) addButton(x, y, w, h + 5, opts.onTap, opts.label || label);
+  }
+
+  function roundButton(x, y, r, drawIcon, onTap, label) {
     ctx.fillStyle = 'rgba(255,255,255,0.12)';
-    ctx.beginPath(); ctx.arc(m.x, m.y, m.r, 0, Math.PI * 2); ctx.fill();
-    ctx.save(); ctx.translate(m.x - 2, m.y);
+    ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+    ctx.save(); ctx.translate(x, y); drawIcon(); ctx.restore();
+    addButton(x - r - 6, y - r - 6, r * 2 + 12, r * 2 + 12, onTap, label);
+  }
+
+  function speakerIcon() {
+    ctx.translate(-2, 0);
     ctx.fillStyle = '#fff';
     ctx.beginPath(); ctx.moveTo(-7, -4); ctx.lineTo(-3, -4); ctx.lineTo(3, -9); ctx.lineTo(3, 9); ctx.lineTo(-3, 4); ctx.lineTo(-7, 4); ctx.closePath(); ctx.fill();
     ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.lineCap = 'round';
-    if (Sound.muted) { ctx.beginPath(); ctx.moveTo(7, -4); ctx.lineTo(13, 4); ctx.moveTo(13, -4); ctx.lineTo(7, 4); ctx.stroke(); }
+    if (SAVE.muted) { ctx.beginPath(); ctx.moveTo(7, -4); ctx.lineTo(13, 4); ctx.moveTo(13, -4); ctx.lineTo(7, 4); ctx.stroke(); }
     else { ctx.beginPath(); ctx.arc(4, 0, 6, -0.9, 0.9); ctx.stroke(); ctx.beginPath(); ctx.arc(4, 0, 10, -0.9, 0.9); ctx.stroke(); }
-    ctx.restore();
+  }
+  function pauseIcon() { ctx.fillStyle = '#fff'; ctx.fillRect(-6, -8, 4.5, 16); ctx.fillRect(1.5, -8, 4.5, 16); }
+  function backIcon() {
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 3.5; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.beginPath(); ctx.moveTo(4, -9); ctx.lineTo(-5, 0); ctx.lineTo(4, 9); ctx.stroke();
   }
 
+  // Coin counter pill. align: 'left' puts its left edge at x, 'right' its right edge.
+  function coinPill(x, y, amount, align) {
+    ctx.font = '18px ' + FONT_DISPLAY;
+    const text = String(amount), w = ctx.measureText(text).width + 44, h = 32;
+    const px = align === 'right' ? x - w : x;
+    ctx.fillStyle = 'rgba(9,12,42,0.55)'; rr(ctx, px, y, w, h, h / 2); ctx.fill();
+    drawCoin(px + 17, y + h / 2, 9);
+    ctx.fillStyle = '#fff'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.fillText(text, px + 32, y + h / 2 + 1);
+    return w;
+  }
+
+  // ------------------------------------------------------------------ drawing: in-run HUD
   function drawHUD() {
     const W = L.W, top = L.top;
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
@@ -871,12 +1338,12 @@
     }
 
     // score: dominoes laid
-    const score = G.state === 'dead' && G.final ? G.final.score : G.laid;
+    const score = G.state === 'dead' && G.final ? G.final.score : G.run.laid;
     ctx.font = '46px ' + FONT_DISPLAY;
     ctx.fillStyle = 'rgba(4,6,28,0.35)'; ctx.fillText(String(score), W / 2, top + 46);
     ctx.fillStyle = '#fff'; ctx.fillText(String(score), W / 2, top + 42);
     ctx.font = '800 11px ' + FONT_UI; ctx.fillStyle = C.dim;
-    ctx.fillText(G.best > 0 ? 'DOMINOES  ·  BEST ' + G.best : 'DOMINOES', W / 2, top + 74);
+    ctx.fillText(SAVE.best > 0 ? 'DOMINOES  ·  BEST ' + SAVE.best : 'DOMINOES', W / 2, top + 74);
 
     // lead: how many standing dominoes are left between the chain and you
     const bw = Math.min(170, W * 0.42), bx = W / 2 - bw / 2, by = top + 90;
@@ -899,8 +1366,15 @@
     ctx.font = '900 9px ' + FONT_UI; ctx.fillStyle = C.dim;
     ctx.fillText('CHAIN', px + pw / 2, py + ph + 14);
 
-    drawStock();
-    drawPowerChips();
+    // pause (left) and coins collected this run
+    if (G.state === 'play') roundButton(36, top + 38, 20, pauseIcon, () => { G.paused = true; Sound.click(); }, 'pause');
+    coinPill(64, top + 22, G.run.coins, 'left');
+
+    if (G.state === 'play') {
+      drawStock();
+      drawRushMeter();
+      drawPowerChips();
+    }
     drawItemArrows();
     drawFrontArrow();
 
@@ -909,11 +1383,11 @@
       ctx.globalAlpha = k < 0.08 ? k / 0.08 : k > 0.85 ? (1 - k) / 0.15 : 1;
       ctx.font = '800 14px ' + FONT_UI;
       const lines = wrap(h.text, Math.min(W - 48, 320));
-      const y0 = L.H - L.bottom - 160 - (lines.length - 1) * 18;
+      const y0 = L.H - L.bottom - 205 - (lines.length - 1) * 18;
       const wmax = Math.max(...lines.map(s => ctx.measureText(s).width));
       ctx.fillStyle = 'rgba(9,12,42,0.72)';
       rr(ctx, W / 2 - wmax / 2 - 14, y0 - 16, wmax + 28, lines.length * 18 + 14, 12); ctx.fill();
-      ctx.fillStyle = '#fff';
+      ctx.fillStyle = '#fff'; ctx.textAlign = 'center';
       lines.forEach((s, i) => ctx.fillText(s, W / 2, y0 + i * 18));
       ctx.globalAlpha = 1;
     }
@@ -925,17 +1399,6 @@
       ctx.fillStyle = 'rgba(255,255,255,0.32)';
       ctx.beginPath(); ctx.arc(stick.x, stick.y, 20, 0, Math.PI * 2); ctx.fill();
     }
-  }
-
-  function wrap(text, maxW) {
-    const words = text.split(' '), lines = [];
-    let line = '';
-    for (const w of words) {
-      const test = line ? line + ' ' + w : w;
-      if (ctx.measureText(test).width > maxW && line) { lines.push(line); line = w; } else line = test;
-    }
-    if (line) lines.push(line);
-    return lines;
   }
 
   // Your pocket: how many dominoes you can lay before you have to wait for new ones.
@@ -961,10 +1424,11 @@
     ctx.font = '30px ' + FONT_DISPLAY; ctx.fillStyle = empty ? '#fff' : C.ink;
     ctx.fillText(String(Math.floor(G.stock)), x + 62, cy - 4);
     ctx.font = '900 9px ' + FONT_UI; ctx.fillStyle = empty ? 'rgba(255,255,255,0.9)' : 'rgba(27,22,53,0.55)';
-    const label = empty ? 'STAND STILL!' : G.sprint > 0 ? 'SPRINT: FREE' : G.player.moving ? 'IN YOUR POCKET' : 'MAKING FASTER';
+    const free = G.rushT > 0 ? 'RUSH: FREE' : G.sprint > 0 ? 'SPRINT: FREE' : null;
+    const label = empty ? 'STAND STILL!' : free || (G.player.moving ? 'IN YOUR POCKET' : 'MAKING FASTER');
     ctx.fillText(label, x + 63, cy + 16);
     // walking speed, which grows with the pocket
-    const spd = G.player.speedMult * (G.sprint > 0 ? TUNE.sprintMult : 1), sx = x + w - 30;
+    const spd = G.player.speedMult * G.mods.speed * (G.sprint > 0 ? TUNE.sprintMult : 1) * (G.rushT > 0 ? TUNE.rushSpeed : 1), sx = x + w - 30;
     ctx.textAlign = 'center';
     ctx.strokeStyle = empty ? 'rgba(255,255,255,0.35)' : 'rgba(27,22,53,0.12)'; ctx.lineWidth = 1.5;
     ctx.beginPath(); ctx.moveTo(sx - 28, y + 12); ctx.lineTo(sx - 28, y + h - 12); ctx.stroke();
@@ -975,12 +1439,28 @@
     ctx.fillText('SPEED', sx, cy + 16);
   }
 
+  // Domino Rush meter: fills as you grab things; when full, Rush starts and the bar shows its time left.
+  function drawRushMeter() {
+    const w = 222, h = 9, x = L.W / 2 - w / 2, y = L.H - L.bottom - 58 - 29 - 20;
+    const on = G.rushT > 0, k = on ? G.rushT / (TUNE.rushTime + G.mods.rushTime) : G.rush;
+    ctx.fillStyle = 'rgba(9,12,42,0.55)'; rr(ctx, x - 2, y - 2, w + 4, h + 4, (h + 4) / 2); ctx.fill();
+    if (k > 0) {
+      ctx.fillStyle = on && Math.sin(G.clock * 14) > 0 ? '#fff1a0' : C.gold;
+      rr(ctx, x, y, Math.max(h, w * k), h, h / 2); ctx.fill();
+    }
+    ctx.font = '900 9px ' + FONT_UI; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round'; ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(14,18,60,0.85)';
+    const t = on ? 'DOMINO RUSH!' : 'RUSH';
+    ctx.strokeText(t, x + 2, y - 9); ctx.fillStyle = on ? C.gold : C.dim; ctx.fillText(t, x + 2, y - 9);
+    ctx.textAlign = 'center';
+  }
+
   function drawPowerChips() {
     const chips = [];
-    if (G.sprint > 0) chips.push(['sprint', G.sprint / TUNE.sprintTime]);
-    if (G.slow > 0) chips.push(['slow', G.slow / TUNE.slowTime]);
+    if (G.sprint > 0) chips.push(['sprint', G.sprint / (TUNE.sprintTime * G.mods.powerTime)]);
+    if (G.slow > 0) chips.push(['slow', G.slow / (TUNE.slowTime * G.mods.powerTime)]);
     if (G.shield) chips.push(['shield', 1]);
-    const y = L.H - L.bottom - 58 - 58;
+    const y = L.H - L.bottom - 155;
     chips.forEach((c, i) => {
       const x = L.W / 2 + (i - (chips.length - 1) / 2) * 46;
       const P = POWERS[c[0]].color;
@@ -994,7 +1474,7 @@
 
   // Where an off-screen point meets the edge of the play area (inside the HUD), or null if it's on screen.
   function edgePoint(sx, sy) {
-    const m = 26, x0 = m, x1 = L.W - m, y0 = L.top + 140, y1 = L.H - L.bottom - 150;
+    const m = 26, x0 = m, x1 = L.W - m, y0 = L.top + 140, y1 = L.H - L.bottom - 185;
     if (sx > x0 && sx < x1 && sy > y0 && sy < y1) return null;
     const cx = L.W / 2, cy = L.H / 2, dx = sx - cx, dy = sy - cy;
     const k = Math.min(Math.abs(((dx > 0 ? x1 : x0) - cx) / (dx || 1e-6)), Math.abs(((dy > 0 ? y1 : y0) - cy) / (dy || 1e-6)));
@@ -1018,9 +1498,10 @@
       ctx.beginPath(); ctx.moveTo(20, 0); ctx.lineTo(12, -6); ctx.lineTo(12, 6); ctx.closePath(); ctx.fill();
       ctx.restore();
       if (it.type === 'crate') {
-        ctx.fillStyle = C.wood; rr(ctx, -9, -9, 18, 18, 3); ctx.fill();
-        ctx.strokeStyle = C.woodDark; ctx.lineWidth = 2; rr(ctx, -8, -8, 16, 16, 3); ctx.stroke();
-        ctx.beginPath(); ctx.moveTo(-5, -5); ctx.lineTo(5, 5); ctx.stroke();
+        const s2 = it.size === 'l' ? 11 : it.size === 'm' ? 9 : 7;
+        ctx.fillStyle = C.wood; rr(ctx, -s2, -s2, s2 * 2, s2 * 2, 3); ctx.fill();
+        ctx.strokeStyle = C.woodDark; ctx.lineWidth = 2; rr(ctx, -s2 + 1, -s2 + 1, s2 * 2 - 2, s2 * 2 - 2, 3); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(-s2 + 3, -s2 + 3); ctx.lineTo(s2 - 3, s2 - 3); ctx.stroke();
       } else {
         ctx.fillStyle = col; ctx.beginPath(); ctx.arc(0, 0, 10, 0, Math.PI * 2); ctx.fill();
         drawPowerIcon(it.type, 12);
@@ -1036,14 +1517,13 @@
     const d = G.doms[G.front];
     const s = worldToScreen(d.x, d.y), e = edgePoint(s.x, s.y);
     if (!e) return;
-    const ax = e.x, ay = e.y, ang = e.ang;
     ctx.save();
-    ctx.translate(ax, ay); ctx.rotate(ang);
+    ctx.translate(e.x, e.y); ctx.rotate(e.ang);
     ctx.fillStyle = C.danger;
     ctx.beginPath(); ctx.moveTo(14, 0); ctx.lineTo(-8, -11); ctx.lineTo(-8, 11); ctx.closePath(); ctx.fill();
     ctx.restore();
-    ctx.font = '900 10px ' + FONT_UI; ctx.fillStyle = '#ffb3c0';
-    ctx.fillText('CHAIN', ax - Math.cos(ang) * 24, ay - Math.sin(ang) * 24);
+    ctx.font = '900 10px ' + FONT_UI; ctx.fillStyle = '#ffb3c0'; ctx.textAlign = 'center';
+    ctx.fillText('CHAIN', e.x - Math.cos(e.ang) * 24, e.y - Math.sin(e.ang) * 24);
   }
 
   function drawBanner() {
@@ -1064,6 +1544,33 @@
     ctx.restore();
   }
 
+  function drawToast() {
+    const t = G.toasts[0];
+    if (!t) return;
+    const k = t.t / t.life;
+    const slide = k < 0.1 ? easeOutCubic(k / 0.1) : k > 0.88 ? 1 - (k - 0.88) / 0.12 : 1;
+    ctx.font = '800 12px ' + FONT_UI;
+    const w = Math.min(330, L.W - 32), lines = wrap(t.text, w - (t.coins ? 110 : 32)).slice(0, 2);
+    const h = 40 + lines.length * 16, x = L.W / 2 - w / 2, y = L.top + 8 - (1 - slide) * (h + 24);
+    ctx.save();
+    ctx.globalAlpha = clamp(slide, 0, 1);
+    ctx.fillStyle = C.ivoryDark; rr(ctx, x, y + 5, w, h, 18); ctx.fill();
+    ctx.fillStyle = C.ivory; rr(ctx, x, y, w, h, 18); ctx.fill();
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.font = '15px ' + FONT_DISPLAY; ctx.fillStyle = DOMINO_COLORS[3].dark;
+    ctx.fillText(t.title, x + 16, y + 18);
+    ctx.font = '800 12px ' + FONT_UI; ctx.fillStyle = C.ink;
+    lines.forEach((s2, k) => ctx.fillText(s2, x + 16, y + 38 + k * 16));
+    if (t.coins) {
+      ctx.font = '20px ' + FONT_DISPLAY;
+      const s = '+' + t.coins, tw = ctx.measureText(s).width;
+      drawCoin(x + w - 26 - tw, y + h / 2, 9);
+      ctx.fillStyle = C.ink; ctx.fillText(s, x + w - 14 - tw, y + h / 2 + 1);
+    }
+    ctx.restore();
+  }
+
+  // ------------------------------------------------------------------ drawing: screens
   // Title letters tip over one after another, like a chain of dominoes.
   function drawTitleWord(word, cx, baseY, size, offset) {
     ctx.font = size + 'px ' + FONT_DISPLAY;
@@ -1093,103 +1600,346 @@
     });
   }
 
-  function playButton(cx, cy, label) {
-    const pulse = reduceMotion ? 1 : 1 + Math.sin(G.clock * 4) * 0.035;
-    const w = 196, h = 60;
-    ctx.save();
-    ctx.translate(cx, cy); ctx.scale(pulse, pulse);
-    ctx.fillStyle = C.ivoryDark; rr(ctx, -w / 2, -h / 2 + 6, w, h, 20); ctx.fill();
-    ctx.fillStyle = C.ivory; rr(ctx, -w / 2, -h / 2, w, h, 20); ctx.fill();
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.font = '30px ' + FONT_DISPLAY; ctx.fillStyle = C.ink;
-    ctx.fillText(label, 0, 2);
-    ctx.restore();
+  function drawMissionRows(x, y, w) {
+    ctx.fillStyle = C.panel; rr(ctx, x, y, w, 30 + 3 * 44, 18); ctx.fill();
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.font = '900 11px ' + FONT_UI; ctx.fillStyle = C.dim;
+    ctx.fillText('MISSIONS', x + 16, y + 18);
+    SAVE.missions.forEach((m, i) => {
+      const d = missionDef(m.id), target = missionTarget(m), ry = y + 34 + i * 44;
+      ctx.font = '800 13px ' + FONT_UI; ctx.fillStyle = '#fff'; ctx.textAlign = 'left';
+      ctx.fillText(d.text(target), x + 16, ry + 10);
+      if (d.scope === 'total') { // progress bar for missions that add up across runs
+        const v = clamp(missionValue(m) / target, 0, 1), bw = w - 110;
+        ctx.fillStyle = 'rgba(255,255,255,0.12)'; rr(ctx, x + 16, ry + 24, bw, 6, 3); ctx.fill();
+        ctx.fillStyle = DOMINO_COLORS[3].base; rr(ctx, x + 16, ry + 24, Math.max(6, bw * v), 6, 3); ctx.fill();
+      }
+      ctx.font = '17px ' + FONT_DISPLAY; ctx.textAlign = 'right';
+      const r = String(DATA.missionReward(m.tier)), tw = ctx.measureText(r).width;
+      ctx.fillStyle = C.gold; ctx.fillText(r, x + w - 14, ry + 14);
+      drawCoin(x + w - 26 - tw, ry + 13, 8);
+    });
   }
 
   function drawTitle() {
     ctx.fillStyle = 'rgba(9,12,42,0.55)';
     ctx.fillRect(0, 0, L.W, L.H);
-    const size = Math.round(Math.min(L.W * 0.2, 92));
-    const y1 = L.top + Math.max(120, L.H * 0.22);
-    drawTitleWord('KNOCK', L.W / 2, y1, size, 0);
-    drawTitleWord('OFF', L.W / 2, y1 + size * 1.02, size, 5);
+    const top = L.top, W = L.W;
+    roundButton(36, top + 38, 20, speakerIcon, () => Sound.toggle(), 'sound');
+    coinPill(W - 16, top + 22, SAVE.coins, 'right');
+    const size = Math.round(Math.min(W * 0.17, 84));
+    const y1 = top + 70 + size * 0.85;
+    drawTitleWord('KNOCK', W / 2, y1, size, 0);
+    drawTitleWord('OFF', W / 2, y1 + size * 1.02, size, 5);
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.font = '800 ' + Math.round(clamp(size * 0.21, 15, 19)) + 'px ' + FONT_UI;
+    ctx.font = '800 ' + Math.round(clamp(size * 0.22, 14, 18)) + 'px ' + FONT_UI;
     ctx.fillStyle = '#fff';
-    ctx.fillText('Lay dominoes. Outrun the chain.', L.W / 2, y1 + size * 1.55);
-    const lines = [
-      'Every step drops a domino behind you.',
-      'Your line topples after you, faster and faster.',
-      'The more dominoes you carry, the faster you run.',
-      'Crates give +25.',
-    ];
-    ctx.font = '800 13px ' + FONT_UI; ctx.fillStyle = C.dim;
-    lines.forEach((s, i) => ctx.fillText(s, L.W / 2, y1 + size * 1.55 + 30 + i * 20));
-    const by = L.H - L.bottom - 120;
-    playButton(L.W / 2, by, 'PLAY');
-    ctx.font = '800 12px ' + FONT_UI; ctx.fillStyle = C.dim;
-    ctx.fillText('Drag anywhere to walk  ·  arrow keys on a computer', L.W / 2, by + 62);
-    if (G.best > 0) {
-      ctx.font = '900 13px ' + FONT_UI; ctx.fillStyle = C.gold;
-      ctx.fillText('BEST  ' + G.best, L.W / 2, L.top + 40);
+    ctx.fillText('Lay dominoes. Outrun the chain.', W / 2, y1 + size * 1.5);
+    if (SAVE.best > 0) {
+      ctx.font = '900 12px ' + FONT_UI; ctx.fillStyle = C.gold;
+      ctx.fillText('BEST  ' + SAVE.best, W / 2, y1 + size * 1.5 + 22);
+    }
+    const mw = Math.min(360, W - 32);
+    const playY = L.H - L.bottom - 170;
+    const my = Math.min(y1 + size * 1.5 + 44, playY - 30 - (30 + 3 * 44));
+    drawMissionRows(W / 2 - mw / 2, my, mw);
+    const pulse = reduceMotion ? 0 : Math.sin(G.clock * 4) * 3;
+    button(W / 2 - 100 - pulse, playY - pulse / 2, 200 + pulse * 2, 62 + pulse, 'PLAY', { size: 32, onTap: startGame });
+    const bw = (Math.min(300, W - 32) - 12) / 2, by = playY + 84;
+    button(W / 2 - bw - 6, by, bw, 46, 'UPGRADES', { size: 17, fill: DOMINO_COLORS[4].base, dark: DOMINO_COLORS[4].dark, color: '#fff', onTap: () => openShop('upgrades') });
+    button(W / 2 + 6, by, bw, 46, 'SKINS', { size: 17, fill: DOMINO_COLORS[6].base, dark: DOMINO_COLORS[6].dark, color: '#fff', onTap: () => openShop('runners') });
+  }
+
+  // ---- shop: upgrades, runners and domino sets
+  function buy(price, onBought, key) {
+    if (SAVE.coins < price) { Sound.deny(); G.deny = { key, t: 0.5 }; return; }
+    SAVE.coins -= price;
+    onBought();
+    persist();
+    Sound.buy();
+  }
+
+  // the price you couldn't afford shakes for a moment
+  const denyShake = key => (G.deny && G.deny.key === key ? Math.sin(G.deny.t * 60) * 7 * (G.deny.t / 0.5) : 0);
+
+  function drawShop() {
+    const W = L.W, top = L.top;
+    ctx.fillStyle = 'rgba(9,12,42,0.88)';
+    ctx.fillRect(0, 0, W, L.H);
+    roundButton(36, top + 38, 20, backIcon, () => { G.state = 'title'; Sound.click(); }, 'back');
+    coinPill(W - 16, top + 22, SAVE.coins, 'right');
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    outlined('SHOP', W / 2, top + 40, 30, '#fff');
+
+    const cw = Math.min(360, W - 32), cx = W / 2 - cw / 2;
+    const tabs = [['upgrades', 'UPGRADES'], ['runners', 'RUNNERS'], ['dominoes', 'DOMINOES']];
+    const ty = top + 74, tw = cw / 3;
+    ctx.fillStyle = 'rgba(255,255,255,0.08)'; rr(ctx, cx, ty, cw, 40, 20); ctx.fill();
+    tabs.forEach(([id, label], i) => {
+      const on = G.shopTab === id;
+      if (on) { ctx.fillStyle = C.ivory; rr(ctx, cx + i * tw + 3, ty + 3, tw - 6, 34, 17); ctx.fill(); }
+      ctx.font = '15px ' + FONT_DISPLAY; ctx.fillStyle = on ? C.ink : C.dim; ctx.textAlign = 'center';
+      ctx.fillText(label, cx + i * tw + tw / 2, ty + 21);
+      addButton(cx + i * tw, ty, tw, 40, () => { G.shopTab = id; G.resetArm = 0; Sound.click(); }, 'tab:' + id);
+    });
+
+    const y0 = top + 130;
+    if (G.shopTab === 'upgrades') drawUpgrades(cx, y0, cw);
+    else if (G.shopTab === 'runners') drawRunnerGrid(cx, y0, cw);
+    else drawSetGrid(cx, y0, cw);
+
+    // free coins for watching an ad
+    const fy = L.H - L.bottom - 66;
+    if (G.deny) { // not enough coins: point at the free coins
+      ctx.strokeStyle = 'rgba(255,213,74,' + (0.5 + 0.5 * Math.sin(G.clock * 20)) + ')'; ctx.lineWidth = 3;
+      rr(ctx, cx - 4, fy - 4, cw + 8, 61, 22); ctx.stroke();
+    }
+    button(cx, fy, cw, 48, 'WATCH AD  +' + TUNE.adCoins, {
+      size: 18, coin: true, fill: DOMINO_COLORS[5].base, dark: DOMINO_COLORS[5].dark, color: '#fff',
+      onTap: () => Ads.showRewarded('+' + TUNE.adCoins + ' coins', () => { SAVE.coins += TUNE.adCoins; persist(); Sound.buy(); }),
+    });
+  }
+
+  function drawUpgrades(x, y, w) {
+    const rowH = 64, gap = 8;
+    DATA.upgrades.forEach((u, i) => {
+      const lv = SAVE.upgrades[u.id] || 0, max = u.cost.length, ry = y + i * (rowH + gap);
+      ctx.fillStyle = 'rgba(255,255,255,0.07)'; rr(ctx, x, ry, w, rowH, 16); ctx.fill();
+      const P = DOMINO_COLORS[(i + 3) % DOMINO_COLORS.length];
+      ctx.fillStyle = P.base; ctx.beginPath(); ctx.arc(x + 30, ry + rowH / 2, 19, 0, Math.PI * 2); ctx.fill();
+      ctx.save(); ctx.translate(x + 30, ry + rowH / 2); drawGlyph(u.icon, 24); ctx.restore();
+      ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      ctx.font = '16px ' + FONT_DISPLAY; ctx.fillStyle = '#fff';
+      ctx.fillText(u.name, x + 58, ry + 17);
+      for (let k = 0; k < max; k++) { // level pips
+        ctx.fillStyle = k < lv ? C.gold : 'rgba(255,255,255,0.18)';
+        rr(ctx, x + 58 + ctx.measureText(u.name).width + 8 + k * 11, ry + 13, 8, 8, 2); ctx.fill();
+      }
+      ctx.font = '800 11px ' + FONT_UI; ctx.fillStyle = C.dim;
+      const text = lv < max ? 'Next: ' + u.desc(lv + 1) : u.desc(max);
+      wrap(text, w - 160).slice(0, 2).forEach((s, k) => ctx.fillText(s, x + 58, ry + 36 + k * 13));
+      const bx = x + w - 88, by = ry + 14;
+      if (lv >= max) {
+        ctx.font = '16px ' + FONT_DISPLAY; ctx.fillStyle = C.gold; ctx.textAlign = 'center';
+        ctx.fillText('MAX', bx + 39, by + 18);
+      } else {
+        const price = u.cost[lv];
+        button(bx + denyShake('upgrade:' + u.id), by, 78, 34, String(price), { size: 16, coin: true, disabled: SAVE.coins < price, label: 'upgrade:' + u.id,
+          onTap: () => buy(price, () => { SAVE.upgrades[u.id] = lv + 1; }, 'upgrade:' + u.id) });
+      }
+    });
+    // erase progress (two taps)
+    const ry = y + DATA.upgrades.length * (rowH + gap) + 6;
+    if (ry + 20 < L.H - L.bottom - 76) {
+      ctx.font = '800 11px ' + FONT_UI; ctx.textAlign = 'center'; ctx.fillStyle = G.resetArm > 0 ? '#ff8a9d' : 'rgba(255,255,255,0.35)';
+      const label = G.resetArm > 0 ? 'Tap again to erase all coins, upgrades and skins' : 'Reset progress';
+      ctx.fillText(label, x + w / 2, ry + 8);
+      addButton(x + w / 2 - 150, ry - 6, 300, 28, () => {
+        if (G.resetArm > 0) {
+          store.set(SAVE_KEY, null);
+          SAVE = loadSave(); SAVE.best = 0; SAVE.coins = 0; persist();
+          G.resetArm = 0; toast('PROGRESS ERASED', 'Starting fresh.', 0); goTitle(); openShop('upgrades');
+        } else G.resetArm = 3;
+      }, 'reset');
     }
   }
 
-  // The results card is a big ivory domino: score on one half, the rest on the other.
+  function gridCard(i, x, y, w) {
+    const cols = 2, gap = 10, cardW = (w - gap) / 2, cardH = 134;
+    return { x: x + (i % cols) * (cardW + gap), y: y + Math.floor(i / cols) * (cardH + gap), w: cardW, h: cardH, shake: 0 };
+  }
+
+  // Shared footer of a runner/domino card: SELECTED, TAP TO USE, or the price.
+  function cardStatus(c, owned, selected, price) {
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    if (selected) { ctx.font = '13px ' + FONT_DISPLAY; ctx.fillStyle = DOMINO_COLORS[3].base; ctx.fillText('SELECTED', c.x + c.w / 2, c.y + c.h - 16); }
+    else if (owned) { ctx.font = '13px ' + FONT_DISPLAY; ctx.fillStyle = '#fff'; ctx.fillText('TAP TO USE', c.x + c.w / 2, c.y + c.h - 16); }
+    else {
+      ctx.font = '16px ' + FONT_DISPLAY;
+      const s = String(price), tw = ctx.measureText(s).width, ox = c.x + c.w / 2 + c.shake;
+      drawCoin(ox - tw / 2 - 6, c.y + c.h - 16, 8);
+      ctx.fillStyle = SAVE.coins >= price ? C.gold : '#ff8a9d'; ctx.textAlign = 'left';
+      ctx.fillText(s, ox - tw / 2 + 6, c.y + c.h - 15);
+    }
+  }
+
+  function drawRunnerGrid(x, y, w) {
+    DATA.runners.forEach((r, i) => {
+      const c = gridCard(i, x, y, w), owned = SAVE.owned.runner.includes(r.id), selected = SAVE.runner === r.id;
+      c.shake = denyShake('runner:' + r.id);
+      ctx.fillStyle = selected ? 'rgba(63,217,138,0.16)' : 'rgba(255,255,255,0.07)'; rr(ctx, c.x, c.y, c.w, c.h, 16); ctx.fill();
+      if (selected) { ctx.strokeStyle = DOMINO_COLORS[3].base; ctx.lineWidth = 2; rr(ctx, c.x + 1, c.y + 1, c.w - 2, c.h - 2, 15); ctx.stroke(); }
+      ctx.fillStyle = 'rgba(4,6,28,0.35)'; ctx.beginPath(); ctx.ellipse(c.x + c.w / 2 + 2, c.y + 40, 20, 14, 0, 0, Math.PI * 2); ctx.fill();
+      drawRunner(r, c.x + c.w / 2, c.y + 34, 19, 0, 1, mod(G.clock + i, 3.4) < 0.1);
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.font = '16px ' + FONT_DISPLAY; ctx.fillStyle = '#fff'; ctx.fillText(r.name, c.x + c.w / 2, c.y + 70);
+      ctx.font = '800 10px ' + FONT_UI; ctx.fillStyle = C.dim;
+      wrap(r.perkText, c.w - 16).slice(0, 2).forEach((s, k) => ctx.fillText(s, c.x + c.w / 2, c.y + 86 + k * 12));
+      cardStatus(c, owned, selected, r.price);
+      addButton(c.x, c.y, c.w, c.h, () => {
+        if (owned) { SAVE.runner = r.id; persist(); Sound.click(); }
+        else buy(r.price, () => { SAVE.owned.runner.push(r.id); SAVE.runner = r.id; }, 'runner:' + r.id);
+      }, 'runner:' + r.id);
+    });
+  }
+
+  function drawSetGrid(x, y, w) {
+    DATA.sets.forEach((set, i) => {
+      const c = gridCard(i, x, y, w), owned = SAVE.owned.set.includes(set.id), selected = SAVE.set === set.id;
+      c.shake = denyShake('set:' + set.id);
+      ctx.fillStyle = selected ? 'rgba(63,217,138,0.16)' : 'rgba(255,255,255,0.07)'; rr(ctx, c.x, c.y, c.w, c.h, 16); ctx.fill();
+      if (selected) { ctx.strokeStyle = DOMINO_COLORS[3].base; ctx.lineWidth = 2; rr(ctx, c.x + 1, c.y + 1, c.w - 2, c.h - 2, 15); ctx.stroke(); }
+      const cols = setColors(set), tw = Math.min(46, (c.w - 28) / 3), th = tw / 2;
+      for (let k = 0; k < 3; k++) {
+        ctx.save();
+        ctx.translate(c.x + c.w / 2 + (k - 1) * (tw + 4), c.y + 34);
+        ctx.rotate((k - 1) * 0.18);
+        drawTile(-tw / 2, -th / 2, tw, th, cols[(k * 2) % cols.length], [k + 2, 6 - k]);
+        ctx.restore();
+      }
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.font = '16px ' + FONT_DISPLAY; ctx.fillStyle = '#fff'; ctx.fillText(set.name, c.x + c.w / 2, c.y + 70);
+      ctx.font = '800 10px ' + FONT_UI; ctx.fillStyle = C.dim;
+      ctx.fillText('Domino set', c.x + c.w / 2, c.y + 86);
+      cardStatus(c, owned, selected, set.price);
+      addButton(c.x, c.y, c.w, c.h, () => {
+        if (owned) { SAVE.set = set.id; persist(); Sound.click(); }
+        else buy(set.price, () => { SAVE.owned.set.push(set.id); SAVE.set = set.id; }, 'set:' + set.id);
+      }, 'set:' + set.id);
+    });
+  }
+
+  // ---- pick-a-perk cards
+  function drawPerkChoice() {
+    const ch = G.choosing, W = L.W;
+    const a = clamp(ch.t / 0.25, 0, 1);
+    ctx.fillStyle = 'rgba(8,10,35,' + 0.72 * a + ')';
+    ctx.fillRect(0, 0, W, L.H);
+    const cw = Math.min(340, W - 32), ch2 = 86, gap = 12;
+    const total = 3 * ch2 + 2 * gap;
+    const y0 = L.H / 2 - total / 2 + 20;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.globalAlpha = a;
+    outlined('PICK A PERK', W / 2, y0 - 46, 34, C.gold);
+    ctx.font = '800 13px ' + FONT_UI; ctx.fillStyle = C.dim;
+    ctx.fillText('The game is paused', W / 2, y0 - 16);
+    ch.options.forEach((p, i) => {
+      const s = easeOutBack(clamp((ch.t - 0.08 * i) / 0.3, 0, 1));
+      const x = W / 2 - cw / 2, y = y0 + i * (ch2 + gap);
+      ctx.save();
+      ctx.translate(W / 2, y + ch2 / 2); ctx.scale(s, s); ctx.translate(-W / 2, -(y + ch2 / 2));
+      ctx.fillStyle = C.ivoryDark; rr(ctx, x, y + 6, cw, ch2, 20); ctx.fill();
+      ctx.fillStyle = C.ivory; rr(ctx, x, y, cw, ch2, 20); ctx.fill();
+      const P = DOMINO_COLORS[(i * 2 + 1) % DOMINO_COLORS.length];
+      ctx.fillStyle = P.base; ctx.beginPath(); ctx.arc(x + 42, y + ch2 / 2, 26, 0, Math.PI * 2); ctx.fill();
+      ctx.save(); ctx.translate(x + 42, y + ch2 / 2); drawGlyph(p.icon, 32); ctx.restore();
+      const lv = G.perkLevels[p.id] || 0;
+      ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      ctx.font = '19px ' + FONT_DISPLAY; ctx.fillStyle = C.ink;
+      ctx.fillText(p.name, x + 82, y + 24);
+      if (p.max > 1 && p.max < 9) {
+        const nw = ctx.measureText(p.name).width;
+        for (let k = 0; k < p.max; k++) { ctx.fillStyle = k < lv ? DOMINO_COLORS[3].base : k === lv ? C.gold : 'rgba(27,22,53,0.15)'; rr(ctx, x + 90 + nw + k * 12, y + 19, 9, 9, 2); ctx.fill(); }
+      }
+      ctx.font = '800 12.5px ' + FONT_UI; ctx.fillStyle = 'rgba(27,22,53,0.72)';
+      wrap(p.desc(lv + 1), cw - 100).slice(0, 2).forEach((s2, k) => ctx.fillText(s2, x + 82, y + 50 + k * 16));
+      ctx.restore();
+      if (ch.t > 0.35) addButton(x, y, cw, ch2 + 6, () => choosePerk(p), 'perk:' + p.id);
+    });
+    ctx.globalAlpha = 1;
+  }
+
+  // ---- results after you're knocked off
   function drawGameOver() {
     const a = clamp((G.deadT - 0.45) / 0.35, 0, 1);
     if (a <= 0 || !G.final) return;
-    ctx.fillStyle = 'rgba(8,10,35,' + 0.62 * a + ')';
+    ctx.fillStyle = 'rgba(8,10,35,' + 0.66 * a + ')';
     ctx.fillRect(0, 0, L.W, L.H);
-    const pw = Math.min(320, L.W - 40), ph = 276;
-    const px = (L.W - pw) / 2, py = L.H / 2 - ph / 2 - 20 + (1 - easeOutCubic(a)) * 50;
-    const cx = L.W / 2;
+    const cx = L.W / 2, pw = Math.min(320, L.W - 40), ph = 250;
+    const canAd = G.final.coins > 0 && !G.adUsed;
+    const total = ph + 20 + (canAd ? 62 : 0) + 72 + 56;
+    const px = cx - pw / 2, py = Math.max(L.top + 64, (L.H - total) / 2) + (1 - easeOutCubic(a)) * 50;
     ctx.save();
     ctx.globalAlpha = a;
     ctx.fillStyle = C.ivoryDark; rr(ctx, px, py + 9, pw, ph, 26); ctx.fill();
     ctx.fillStyle = C.ivory; rr(ctx, px, py, pw, ph, 26); ctx.fill();
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.font = '32px ' + FONT_DISPLAY; ctx.fillStyle = '#e8394f';
-    ctx.fillText('KNOCKED OFF!', cx, py + 42);
+    ctx.font = '30px ' + FONT_DISPLAY; ctx.fillStyle = '#e8394f';
+    ctx.fillText('KNOCKED OFF!', cx, py + 38);
     ctx.font = '900 11px ' + FONT_UI; ctx.fillStyle = 'rgba(27,22,53,0.5)';
-    ctx.fillText('DOMINOES LAID', cx, py + 76);
-    ctx.font = '56px ' + FONT_DISPLAY; ctx.fillStyle = C.ink;
-    ctx.fillText(String(G.final.score), cx, py + 114);
-    const dy = py + 150;
+    ctx.fillText('DOMINOES LAID', cx, py + 68);
+    ctx.font = '52px ' + FONT_DISPLAY; ctx.fillStyle = C.ink;
+    ctx.fillText(String(G.final.score), cx, py + 103);
+    const dy = py + 136;
     ctx.strokeStyle = 'rgba(27,22,53,0.18)'; ctx.lineWidth = 3; ctx.lineCap = 'round';
     ctx.beginPath(); ctx.moveTo(px + 26, dy); ctx.lineTo(px + pw - 26, dy); ctx.stroke();
     ctx.fillStyle = '#c9a24a'; ctx.beginPath(); ctx.arc(cx, dy, 6, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = '#f2d98a'; ctx.beginPath(); ctx.arc(cx - 1.5, dy - 1.5, 2.2, 0, Math.PI * 2); ctx.fill();
     if (G.newBest) {
-      ctx.fillStyle = C.gold; rr(ctx, cx - 62, dy + 18, 124, 30, 15); ctx.fill();
-      ctx.font = '18px ' + FONT_DISPLAY; ctx.fillStyle = C.ink;
-      ctx.fillText('NEW BEST!', cx, dy + 34);
+      ctx.fillStyle = C.gold; rr(ctx, cx - 62, dy + 14, 124, 28, 14); ctx.fill();
+      ctx.font = '17px ' + FONT_DISPLAY; ctx.fillStyle = C.ink; ctx.fillText('NEW BEST!', cx, dy + 29);
     } else {
-      ctx.font = '22px ' + FONT_DISPLAY; ctx.fillStyle = C.ink;
-      ctx.fillText('BEST  ' + G.best, cx, dy + 33);
+      ctx.font = '20px ' + FONT_DISPLAY; ctx.fillStyle = C.ink; ctx.fillText('BEST  ' + SAVE.best, cx, dy + 28);
     }
-    ctx.font = '800 13px ' + FONT_UI; ctx.fillStyle = 'rgba(27,22,53,0.62)';
-    ctx.fillText(G.final.time.toFixed(1) + ' s  ·  chain reached x' + G.final.speed.toFixed(1), cx, dy + 70);
-    ctx.fillText(G.stats.crates + ' crates  ·  ' + G.stats.powers + ' power-ups', cx, dy + 92);
+    ctx.font = '22px ' + FONT_DISPLAY;
+    const coinText = '+' + G.final.coins + (G.adUsed ? ' x2' : ''), ctw = ctx.measureText(coinText).width;
+    drawCoin(cx - ctw / 2 - 8, dy + 63, 10);
+    ctx.fillStyle = C.goldDark; ctx.textAlign = 'left'; ctx.fillText(coinText, cx - ctw / 2 + 6, dy + 64);
+    ctx.textAlign = 'center';
+    ctx.font = '800 12px ' + FONT_UI; ctx.fillStyle = 'rgba(27,22,53,0.62)';
+    ctx.fillText(G.final.time.toFixed(1) + ' s  ·  chain x' + G.final.speed.toFixed(1) + '  ·  ' + G.run.crates + ' crates  ·  ' + G.run.perks + ' perks', cx, dy + 94);
     ctx.restore();
-    if (G.deadT > 0.9) {
-      ctx.globalAlpha = 0.65 + 0.35 * Math.sin(G.clock * 5);
-      ctx.font = '900 15px ' + FONT_UI; ctx.fillStyle = '#fff'; ctx.textAlign = 'center';
-      ctx.fillText('TAP TO PLAY AGAIN', cx, py + ph + 44);
-      ctx.globalAlpha = 1;
+    if (G.deadT < 0.9) return;
+    let by = py + ph + 22;
+    if (canAd) {
+      button(px, by, pw, 50, 'WATCH AD: DOUBLE COINS', { size: 17, fill: DOMINO_COLORS[5].base, dark: DOMINO_COLORS[5].dark, color: '#fff',
+        onTap: () => Ads.showRewarded('+' + G.final.coins + ' more coins', () => { SAVE.coins += G.final.coins; G.adUsed = true; persist(); Sound.buy(); }) });
+      by += 62;
     }
+    button(px, by, pw, 60, 'PLAY AGAIN', { size: 28, onTap: startGame });
+    button(px + pw / 2 - 70, by + 74, 140, 42, 'HOME', { size: 16, fill: 'rgba(255,255,255,0.14)', dark: 'rgba(0,0,0,0.25)', color: '#fff', onTap: goTitle });
   }
 
   function drawPaused() {
-    ctx.fillStyle = 'rgba(8,10,35,0.7)';
+    ctx.fillStyle = 'rgba(8,10,35,0.78)';
+    ctx.fillRect(0, 0, L.W, L.H);
+    const cx = L.W / 2, w = Math.min(280, L.W - 48), y = L.H / 2 - 110;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    outlined('PAUSED', cx, y, 46, '#fff');
+    button(cx - w / 2, y + 50, w, 58, 'RESUME', { size: 26, onTap: () => { G.paused = false; Sound.click(); } });
+    button(cx - w / 2, y + 124, w, 46, SAVE.muted ? 'SOUND: OFF' : 'SOUND: ON', { size: 17, fill: 'rgba(255,255,255,0.14)', dark: 'rgba(0,0,0,0.25)', color: '#fff', onTap: () => Sound.toggle() });
+    button(cx - w / 2, y + 184, w, 46, 'QUIT TO HOME', { size: 17, fill: 'rgba(255,255,255,0.14)', dark: 'rgba(0,0,0,0.25)', color: '#ff9fb0',
+      onTap: () => { const c = G.run.coins; endRun(); goTitle(); toast('RUN ENDED', 'You kept the ' + c + ' coins you collected.', 0); } });
+  }
+
+  // The rewarded-ad stand-in: a 3-second countdown, then the reward.
+  function drawAd() {
+    const a = G.ad, cx = L.W / 2, cy = L.H / 2;
+    ctx.fillStyle = 'rgba(0,0,0,0.94)';
     ctx.fillRect(0, 0, L.W, L.H);
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    outlined('PAUSED', L.W / 2, L.H / 2 - 20, 48, '#fff');
-    ctx.font = '800 15px ' + FONT_UI; ctx.fillStyle = C.dim;
-    ctx.fillText('Tap to keep going', L.W / 2, L.H / 2 + 26);
+    ctx.font = '900 12px ' + FONT_UI; ctx.fillStyle = 'rgba(255,255,255,0.5)';
+    ctx.fillText('TEST AD', cx, cy - 110);
+    ctx.font = '800 15px ' + FONT_UI; ctx.fillStyle = '#fff';
+    ctx.fillText('A rewarded video ad will play here.', cx, cy - 84);
+    const k = clamp(a.t / a.len, 0, 1);
+    ctx.strokeStyle = 'rgba(255,255,255,0.15)'; ctx.lineWidth = 8;
+    ctx.beginPath(); ctx.arc(cx, cy, 44, 0, Math.PI * 2); ctx.stroke();
+    ctx.strokeStyle = C.gold;
+    ctx.beginPath(); ctx.arc(cx, cy, 44, -Math.PI / 2, -Math.PI / 2 + k * Math.PI * 2); ctx.stroke();
+    if (k < 1) {
+      ctx.font = '36px ' + FONT_DISPLAY; ctx.fillStyle = '#fff';
+      ctx.fillText(String(Math.ceil(a.len - a.t)), cx, cy + 2);
+    } else {
+      drawCoin(cx, cy, 22);
+      ctx.font = '22px ' + FONT_DISPLAY; ctx.fillStyle = C.gold;
+      ctx.fillText(a.rewardText, cx, cy + 74);
+      button(cx - 100, cy + 104, 200, 54, 'COLLECT', { size: 24, onTap: () => { const r = a.onReward; G.ad = null; r(); } });
+    }
   }
 
   function render() {
+    buttons = [];
     let sx = 0, sy = 0;
     if (G.shake > 0.2) { const m = reduceMotion ? 0.25 : 1; sx = rand(-1, 1) * G.shake * m; sy = rand(-1, 1) * G.shake * m; }
     const z = L.zoom * G.camZoom * L.dpr;
@@ -1205,13 +1955,16 @@
     drawTexts();
 
     ctx.setTransform(L.dpr, 0, 0, L.dpr, 0, 0);
-    if (G.state !== 'title') drawHUD();
-    drawMute();
-    if (G.banner && G.state !== 'title') drawBanner();
+    if (G.state === 'play' || G.state === 'dead') drawHUD();
+    if (G.banner && G.state === 'play') drawBanner();
     if (G.state === 'title') drawTitle();
+    if (G.state === 'shop') drawShop();
     if (G.state === 'dead') drawGameOver();
-    if (G.paused) drawPaused();
+    if (G.choosing) drawPerkChoice();
+    if (G.paused && G.state === 'play') drawPaused();
     if (G.flash > 0.01) { ctx.fillStyle = 'rgba(' + G.flashColor + ',' + G.flash * 0.6 + ')'; ctx.fillRect(0, 0, L.W, L.H); }
+    drawToast();
+    if (G.ad) { buttons = []; drawAd(); }
   }
 
   // ------------------------------------------------------------------ boot
@@ -1231,6 +1984,6 @@
   }
   requestAnimationFrame(frame);
 
-  // handy in the browser console while tuning, e.g. knockOff.G.t = 60 jumps the chain to x2.4
-  window.knockOff = { G, TUNE, start: startGame };
+  // handy in the browser console while tuning, e.g. knockOff.SAVE.coins = 5000 or knockOff.G.t = 60
+  window.knockOff = { G, TUNE, get SAVE() { return SAVE; }, get buttons() { return buttons; }, start: startGame };
 })();
