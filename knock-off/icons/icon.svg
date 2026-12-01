@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2c40a0"/>
+      <stop offset="1" stop-color="#131a4b"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <ellipse cx="262" cy="378" rx="210" ry="16" fill="#0a0f2e" opacity="0.5"/>
+  <!-- three dominoes tipping over in a chain; each turns on its bottom-right corner -->
+  <g transform="translate(140 372)">
+    <rect x="-96" y="-192" width="96" height="200" rx="20" fill="#c3394a"/>
+    <rect x="-96" y="-200" width="96" height="200" rx="20" fill="#ff5d5d"/>
+    <line x1="-78" y1="-100" x2="-18" y2="-100" stroke="#c3394a" stroke-width="6" stroke-linecap="round"/>
+    <g fill="#fff"><circle cx="-70" cy="-174" r="9"/><circle cx="-26" cy="-126" r="9"/><circle cx="-48" cy="-150" r="9"/>
+      <circle cx="-70" cy="-74" r="9"/><circle cx="-26" cy="-74" r="9"/><circle cx="-70" cy="-26" r="9"/><circle cx="-26" cy="-26" r="9"/></g>
+  </g>
+  <g transform="translate(255 372) rotate(16)">
+    <rect x="-96" y="-192" width="96" height="200" rx="20" fill="#c59612"/>
+    <rect x="-96" y="-200" width="96" height="200" rx="20" fill="#ffd23a"/>
+    <line x1="-78" y1="-100" x2="-18" y2="-100" stroke="#c59612" stroke-width="6" stroke-linecap="round"/>
+    <g fill="#fff"><circle cx="-70" cy="-174" r="9"/><circle cx="-26" cy="-126" r="9"/>
+      <circle cx="-48" cy="-50" r="9"/></g>
+  </g>
+  <g transform="translate(370 372) rotate(34)">
+    <rect x="-96" y="-192" width="96" height="200" rx="20" fill="#1a82c4"/>
+    <rect x="-96" y="-200" width="96" height="200" rx="20" fill="#36c2ff"/>
+    <line x1="-78" y1="-100" x2="-18" y2="-100" stroke="#1a82c4" stroke-width="6" stroke-linecap="round"/>
+    <g fill="#fff"><circle cx="-70" cy="-174" r="9"/><circle cx="-26" cy="-174" r="9"/><circle cx="-70" cy="-126" r="9"/><circle cx="-26" cy="-126" r="9"/>
+      <circle cx="-70" cy="-74" r="9"/><circle cx="-26" cy="-26" r="9"/></g>
+  </g>
+</svg>

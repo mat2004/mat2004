@@ -1,0 +1,15 @@
+{
+  "name": "Knock Off",
+  "short_name": "Knock Off",
+  "description": "Dodge the falling dominoes. They only get faster.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "fullscreen",
+  "orientation": "portrait",
+  "background_color": "#131a4b",
+  "theme_color": "#2c40a0",
+  "icons": [
+    { "src": "icons/apple-touch-icon.png", "sizes": "180x180", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}
