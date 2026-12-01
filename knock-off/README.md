@@ -27,6 +27,7 @@ you're knocked off.
   - ⚡ **Sprint**: 5 s of 1.5× speed, and the dominoes you lay are free.
   - 🕒 **Slow-mo**: the chain falls at half speed for 6 s.
   - 🛡 **Shield**: the next time the chain would catch you, it stops for 2.5 s instead.
+  - 🏭 **Factory**: dominoes are made twice as fast for 8 s, walking or standing still.
 - **Domino Rush**: the RUSH bar (above the pocket) fills as you grab coins, crates and power-ups,
   and slowly drains. When it's full you get 5 s of free golden dominoes, 25% more speed and a coin
   for every second domino.
@@ -94,6 +95,7 @@ Then open http://localhost:8000. Arrow keys or WASD walk, Space starts, P pauses
   - `TUNE.leash`, `TUNE.leashPull`: how far ahead you can get before the chain speeds up to catch up.
   - `TUNE.genMoving`, `TUNE.genIdle`, `TUNE.startStock`, `TUNE.maxStock`: the domino economy.
   - `TUNE.crates`, `TUNE.chunk`, `TUNE.crateChance`, `TUNE.powerChance`, `TUNE.coinLines`: what appears on the floor.
+  - `TUNE.sprint*`, `TUNE.slow*`, `TUNE.shieldPause`, `TUNE.factory*`: power-up strength.
   - `TUNE.rush*`: Domino Rush. `TUNE.perk*`: when perks are offered. `TUNE.adCoins`: coins per shop ad.
 
 While playing in a desktop browser, the console has `knockOff.G` (the game state), `knockOff.SAVE`

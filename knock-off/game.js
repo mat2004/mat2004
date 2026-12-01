@@ -65,6 +65,7 @@
     sprintTime: 5, sprintMult: 1.5,  // sprint: faster, and the dominoes you lay are free
     slowTime: 6, slowMult: 0.5,      // slow-mo: the chain falls slower
     shieldPause: 2.5,      // shield: the chain stops this long when it would have caught you
+    factoryTime: 8, factoryMult: 2,  // factory: dominoes are made this much faster, walking or standing
     chunk: 1000,           // the endless floor is filled with pickups one square of this size at a time
     crateChance: 0.45,     // chance a square holds a crate
     powerChance: 0.18,     // chance a square holds a power-up
@@ -104,6 +105,7 @@
     sprint: { color: DOMINO_COLORS[2], name: 'SPRINT', desc: 'Faster, and dominoes are free' },
     slow: { color: DOMINO_COLORS[4], name: 'SLOW-MO', desc: 'The chain falls at half speed' },
     shield: { color: DOMINO_COLORS[5], name: 'SHIELD', desc: 'Survives one catch' },
+    factory: { color: DOMINO_COLORS[1], name: 'FACTORY', desc: 'Dominoes are made twice as fast' },
   };
 
   // ------------------------------------------------------------------ save (one player, on this device)
@@ -255,7 +257,7 @@
     mods: null,             // this run's modifiers (upgrades + runner + perks), see data.js
     run: null,              // this run's numbers: laid (the score), coins, crates, ...
     items: [], coins: [], chunks: new Set(),
-    sprint: 0, slow: 0, shield: false,
+    sprint: 0, slow: 0, shield: false, factory: 0,
     rush: 0, rushT: 0,      // Domino Rush meter (0..1) and time left while it's on
     perkLevels: {}, nextPerkAt: 0, choosing: null,
     particles: [], texts: [], toasts: [],
@@ -297,7 +299,7 @@
       cam: { x: 0, y: -40 }, camZoom: 1,
       mods, stock: TUNE.startStock + mods.startStock, genProg: 0, tethered: false,
       run: { laid: 0, coins: 0, crates: 0, bigCrates: 0, powers: 0, rushes: 0, perks: 0 },
-      items: [], coins: [], chunks: new Set(), sprint: 0, slow: 0, shield: mods.shield,
+      items: [], coins: [], chunks: new Set(), sprint: 0, slow: 0, shield: mods.shield, factory: 0,
       rush: 0, rushT: 0, perkLevels: {}, nextPerkAt: TUNE.perkFirst, choosing: null,
       particles: [], texts: [], banner: null, hint: null,
       t: 0, nextFaster: 1.5, timeScale: 1, deadT: 0, final: null, newBest: false, adUsed: false,
@@ -576,7 +578,7 @@
         if (G.chunks.has(key)) continue;
         G.chunks.add(key);
         if (Math.random() < TUNE.crateChance) addItem('crate', i, j);
-        if (Math.random() < TUNE.powerChance * G.mods.powerChance) addItem(pick(['sprint', 'slow', 'shield']), i, j);
+        if (Math.random() < TUNE.powerChance * G.mods.powerChance) addItem(pick(['sprint', 'slow', 'shield', 'factory']), i, j);
         const lines = randi(TUNE.coinLines[0], TUNE.coinLines[1]);
         for (let k = 0; k < lines; k++) addCoinLine(i, j);
       }
@@ -626,6 +628,7 @@
       if (it.type === 'sprint') G.sprint = TUNE.sprintTime * G.mods.powerTime;
       if (it.type === 'slow') G.slow = TUNE.slowTime * G.mods.powerTime;
       if (it.type === 'shield') G.shield = true;
+      if (it.type === 'factory') G.factory = TUNE.factoryTime * G.mods.powerTime;
       G.run.powers++;
       showBanner(P.name + '!', P.desc, 1.6);
       burstAt(it.x, it.y, P.color.base, 22, 280);
@@ -778,7 +781,8 @@
 
     // making new dominoes: a bit faster while you stand still
     if (G.stock < maxStock()) {
-      G.genProg += dt * (p.moving ? TUNE.genMoving * G.mods.genMoving : TUNE.genIdle * G.mods.genIdle);
+      const factory = G.factory > 0 ? TUNE.factoryMult : 1;
+      G.genProg += dt * factory * (p.moving ? TUNE.genMoving * G.mods.genMoving : TUNE.genIdle * G.mods.genIdle);
       while (G.genProg >= 1) { G.genProg -= 1; G.stock++; }
     } else G.genProg = 0;
     if (G.tethered && G.stock < 1 && !G.seen.empty) {
@@ -807,6 +811,7 @@
       G.t += dt;
       if (G.sprint > 0) G.sprint = Math.max(0, G.sprint - dt);
       if (G.slow > 0) G.slow = Math.max(0, G.slow - dt);
+      if (G.factory > 0) G.factory = Math.max(0, G.factory - dt);
       if (G.rushT > 0) G.rushT = Math.max(0, G.rushT - dt);
       else G.rush = Math.max(0, G.rush - TUNE.rushDecay * dt);
       updatePlayer(dt, inputVector());
@@ -1052,6 +1057,13 @@
       ctx.lineWidth = 0.12 * s; ctx.lineCap = 'round';
       ctx.beginPath(); ctx.arc(0, 0, 0.4 * s, 0, Math.PI * 2); ctx.stroke();
       ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, -0.24 * s); ctx.moveTo(0, 0); ctx.lineTo(0.18 * s, 0.06 * s); ctx.stroke();
+    } else if (type === 'factory') {
+      ctx.beginPath();
+      ctx.moveTo(-0.44 * s, 0.4 * s); ctx.lineTo(-0.44 * s, -0.05 * s); ctx.lineTo(-0.16 * s, -0.24 * s); ctx.lineTo(-0.16 * s, -0.05 * s);
+      ctx.lineTo(0.12 * s, -0.24 * s); ctx.lineTo(0.12 * s, -0.05 * s); ctx.lineTo(0.22 * s, -0.05 * s); ctx.lineTo(0.22 * s, -0.46 * s);
+      ctx.lineTo(0.42 * s, -0.46 * s); ctx.lineTo(0.42 * s, 0.4 * s); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.85)';
+      ctx.fillRect(-0.32 * s, 0.08 * s, 0.14 * s, 0.14 * s); ctx.fillRect(-0.06 * s, 0.08 * s, 0.14 * s, 0.14 * s);
     } else if (type === 'shield') {
       ctx.beginPath();
       ctx.moveTo(0, -0.48 * s); ctx.lineTo(0.38 * s, -0.32 * s); ctx.lineTo(0.34 * s, 0.1 * s);
@@ -1425,7 +1437,7 @@
     ctx.fillText(String(Math.floor(G.stock)), x + 62, cy - 4);
     ctx.font = '900 9px ' + FONT_UI; ctx.fillStyle = empty ? 'rgba(255,255,255,0.9)' : 'rgba(27,22,53,0.55)';
     const free = G.rushT > 0 ? 'RUSH: FREE' : G.sprint > 0 ? 'SPRINT: FREE' : null;
-    const label = empty ? 'STAND STILL!' : free || (G.player.moving ? 'IN YOUR POCKET' : 'MAKING FASTER');
+    const label = empty ? 'STAND STILL!' : free || (G.factory > 0 ? 'MAKING x2' : G.player.moving ? 'IN YOUR POCKET' : 'MAKING FASTER');
     ctx.fillText(label, x + 63, cy + 16);
     // walking speed, which grows with the pocket
     const spd = G.player.speedMult * G.mods.speed * (G.sprint > 0 ? TUNE.sprintMult : 1) * (G.rushT > 0 ? TUNE.rushSpeed : 1), sx = x + w - 30;
@@ -1459,6 +1471,7 @@
     const chips = [];
     if (G.sprint > 0) chips.push(['sprint', G.sprint / (TUNE.sprintTime * G.mods.powerTime)]);
     if (G.slow > 0) chips.push(['slow', G.slow / (TUNE.slowTime * G.mods.powerTime)]);
+    if (G.factory > 0) chips.push(['factory', G.factory / (TUNE.factoryTime * G.mods.powerTime)]);
     if (G.shield) chips.push(['shield', 1]);
     const y = L.H - L.bottom - 155;
     chips.forEach((c, i) => {
