@@ -2,8 +2,8 @@
  * Knock Off — prototype
  * Seen from above. You walk on an endless floor and lay a domino behind you with every step.
  * Your line topples after you, faster and faster. If the falling chain reaches the end of
- * your line, it knocks you off. Your walking speed never changes, so you need dominoes in
- * stock (crates) and power-ups to stay ahead.
+ * your line, it knocks you off. The more dominoes you carry, the faster you walk, so crates
+ * (+25 dominoes) and power-ups are how you stay ahead.
  * Plain <canvas>, no libraries, no build step.
  */
 (function () {
@@ -38,7 +38,7 @@
   const DOM_W = 18;         // domino width
   const DOM_T = 7;          // domino thickness (all you see of it from above while it stands)
   const REACH = 12;         // a falling domino also knocks any of yours this close to it (shortcuts)
-  const PLAYER_SPEED = 190; // never changes. At full speed you lay 190 / 28 = 6.8 dominoes a second
+  const PLAYER_SPEED = 190; // walking speed at x1. Your pocket scales it (TUNE.speedMin .. speedMax)
   const PLAYER_R = 13;
 
   const TUNE = {
@@ -48,6 +48,9 @@
     genMoving: 2.0,        // dominoes you make per second while walking
     genIdle: 3.5,          // ... and while standing still
     maxStock: 99,
+    speedMin: 0.8,         // walking speed with 1 domino in your pocket (x PLAYER_SPEED) ...
+    speedMax: 1.45,        // ... and with speedFull or more. In between it grows evenly.
+    speedFull: 75,
     chainRate: t => 1.5 + 0.035 * t, // dominoes the chain topples per second, t = seconds played
     leash: 25,             // when you're more than this many dominoes ahead ...
     leashPull: 0.2,        // ... the chain falls this much faster per extra domino, so it stays on your heels
@@ -208,6 +211,7 @@
   const lastDom = () => G.doms[G.doms.length - 1];
   const lead = () => G.doms.length - 1 - G.front;
   const chainMult = () => TUNE.chainRate(G.t) / TUNE.chainRate(0);
+  const speedForStock = n => lerp(TUNE.speedMin, TUNE.speedMax, clamp(n / TUNE.speedFull, 0, 1));
 
   function newDom(x, y, dx, dy, i) {
     return { x, y, dx, dy, state: 0, prog: 0, passed: false, color: i % DOMINO_COLORS.length, pips: [randi(0, 6), randi(0, 6)], links: null, hitBy: -1, born: G.clock };
@@ -217,7 +221,7 @@
     Object.assign(G, {
       doms: [], falling: [], front: -1, minStanding: 0,
       chainOn: false, chainDelay: TUNE.chainDelay, chainPause: 0,
-      player: { x: 0, y: 0, fx: 0, fy: -1, moving: false, walk: 0, dead: false },
+      player: { x: 0, y: 0, fx: 0, fy: -1, moving: false, walk: 0, dead: false, speedMult: 1 },
       cam: { x: 0, y: -40 }, camZoom: 1,
       stock: TUNE.startStock, genProg: 0, tethered: false, laid: 0,
       items: [], chunks: new Set(), sprint: 0, slow: 0, shield: false,
@@ -427,7 +431,7 @@
       addText('+' + TUNE.crate + ' DOMINOES', it.x, it.y - 18, C.gold, 17);
       burstAt(it.x, it.y, C.woodLight, 16, 240);
       Sound.crate();
-      if (G.stats.crates === 1) hint('Dominoes in your pocket let you run at full speed.', 'crate', 3.5);
+      if (G.stats.crates === 1) hint('The more dominoes you carry, the faster you run.', 'crate', 3.5);
     } else {
       const P = POWERS[it.type];
       if (it.type === 'sprint') G.sprint = TUNE.sprintTime;
@@ -516,12 +520,18 @@
     const p = G.player;
     if (p.dead) return;
     p.moving = inp.m > 0;
+    // the more dominoes you carry, the faster you walk (eased, so a crate feels like a surge)
+    const target = G.state === 'play' ? speedForStock(G.stock) : 1;
+    p.speedMult += (target - p.speedMult) * (1 - Math.exp(-dt * 4));
     if (p.moving) {
       p.fx = inp.x; p.fy = inp.y;
-      const sp = PLAYER_SPEED * (G.sprint > 0 ? TUNE.sprintMult : 1) * inp.m;
+      const sp = PLAYER_SPEED * p.speedMult * (G.sprint > 0 ? TUNE.sprintMult : 1) * inp.m;
       p.x += inp.x * sp * dt; p.y += inp.y * sp * dt;
-      p.walk += dt * 14;
+      p.walk += dt * 14 * p.speedMult;
       if (G.sprint > 0 && Math.random() < dt * 30) addParticle({ x: p.x + rand(-6, 6), y: p.y + rand(-6, 6), life: 0.3, size: 3, color: C.gold, round: true });
+      else if (p.speedMult > 1.1 && Math.random() < dt * 60 * (p.speedMult - 1)) {
+        addParticle({ x: p.x - p.fx * 12 + rand(-7, 7), y: p.y - p.fy * 12 + rand(-7, 7), vx: -p.fx * 60, vy: -p.fy * 60, life: 0.3, size: 2.2, color: 'rgba(255,255,255,0.75)', round: true });
+      }
     }
     layDominoes();
     if (G.state !== 'play') return;
@@ -932,7 +942,7 @@
   function drawStock() {
     const W = L.W, cy = L.H - L.bottom - 58;
     const empty = G.stock < 1 && G.state === 'play';
-    const w = 176, h = 58, x = W / 2 - w / 2, y = cy - h / 2;
+    const w = 222, h = 58, x = W / 2 - w / 2, y = cy - h / 2;
     ctx.fillStyle = empty ? '#b8283f' : C.ivoryDark; rr(ctx, x, y + 6, w, h, 20); ctx.fill();
     ctx.fillStyle = empty ? (Math.sin(G.clock * 8) > 0 ? '#ff5d72' : '#f0435c') : C.ivory; rr(ctx, x, y, w, h, 20); ctx.fill();
     // a little domino with a ring around it that fills while the next one is being made
@@ -951,9 +961,18 @@
     ctx.font = '30px ' + FONT_DISPLAY; ctx.fillStyle = empty ? '#fff' : C.ink;
     ctx.fillText(String(Math.floor(G.stock)), x + 62, cy - 4);
     ctx.font = '900 9px ' + FONT_UI; ctx.fillStyle = empty ? 'rgba(255,255,255,0.9)' : 'rgba(27,22,53,0.55)';
-    const label = empty ? 'STAND STILL!' : G.sprint > 0 ? 'FREE WHILE SPRINTING' : G.player.moving ? 'IN YOUR POCKET' : 'MAKING THEM FASTER';
+    const label = empty ? 'STAND STILL!' : G.sprint > 0 ? 'SPRINT: FREE' : G.player.moving ? 'IN YOUR POCKET' : 'MAKING FASTER';
     ctx.fillText(label, x + 63, cy + 16);
+    // walking speed, which grows with the pocket
+    const spd = G.player.speedMult * (G.sprint > 0 ? TUNE.sprintMult : 1), sx = x + w - 30;
     ctx.textAlign = 'center';
+    ctx.strokeStyle = empty ? 'rgba(255,255,255,0.35)' : 'rgba(27,22,53,0.12)'; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(sx - 28, y + 12); ctx.lineTo(sx - 28, y + h - 12); ctx.stroke();
+    ctx.font = '20px ' + FONT_DISPLAY;
+    ctx.fillStyle = empty ? '#fff' : spd > 1.15 ? DOMINO_COLORS[3].dark : C.ink;
+    ctx.fillText('x' + spd.toFixed(1), sx, cy - 4);
+    ctx.font = '900 9px ' + FONT_UI; ctx.fillStyle = empty ? 'rgba(255,255,255,0.9)' : 'rgba(27,22,53,0.55)';
+    ctx.fillText('SPEED', sx, cy + 16);
   }
 
   function drawPowerChips() {
@@ -1101,7 +1120,8 @@
     const lines = [
       'Every step drops a domino behind you.',
       'Your line topples after you, faster and faster.',
-      'Grab crates for +25 dominoes.',
+      'The more dominoes you carry, the faster you run.',
+      'Crates give +25.',
     ];
     ctx.font = '800 13px ' + FONT_UI; ctx.fillStyle = C.dim;
     lines.forEach((s, i) => ctx.fillText(s, L.W / 2, y1 + size * 1.55 + 30 + i * 20));

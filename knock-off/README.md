@@ -13,12 +13,14 @@ you're knocked off.
 - A couple of seconds in, the first domino is flicked. The chain falls along your line, in the
   order you laid it. **Lead** (top of the screen) is how many standing dominoes are left between
   the chain and you. At 0 you're knocked off.
-- **The chain keeps speeding up** (x2 at 43 s, x3 at 86 s, and on). **Your walking speed never changes.**
+- **The chain keeps speeding up** (x2 at 43 s, x3 at 86 s, and on).
 - **Your pocket** (bottom) holds the dominoes you can lay. Every step uses one.
   - New ones are made over time: 2 a second while walking, **3.5 a second while standing still**.
   - With an empty pocket you can't move more than one step from your line. You can only creep
     forward as fast as new dominoes are made.
-  - **Crates** give **+25 dominoes**. With a full pocket you run at full speed without waiting.
+  - **The more dominoes you carry, the faster you walk**: x0.8 with 1 domino, rising evenly to
+    x1.45 at 75 or more (shown as SPEED in the pocket panel). Running burns them, so you slow down again.
+  - **Crates** give **+25 dominoes**, so every crate is a speed surge.
     Edge arrows point to the nearest crates and power-ups.
 - **Power-ups**:
   - ⚡ **Sprint**: 5 s of 1.5× speed, and the dominoes you lay are free.
@@ -55,14 +57,16 @@ Then open http://localhost:8000. Arrow keys or WASD walk, Space starts, P pauses
 
 Every number sits together at the top of `game.js`:
 
-- `SP`, `DOM_H`, `DOM_W`: domino spacing and size. `PLAYER_SPEED`: walking speed.
+- `SP`, `DOM_H`, `DOM_W`: domino spacing and size. `PLAYER_SPEED`: walking speed at x1.
+- `TUNE.speedMin`, `TUNE.speedMax`, `TUNE.speedFull`: how walking speed grows with the dominoes you carry.
 - `TUNE.chainRate`: how fast the chain falls over time (dominoes per second).
 - `TUNE.leash`, `TUNE.leashPull`: how far ahead you can get before the chain speeds up to catch up.
 - `TUNE.genMoving`, `TUNE.genIdle`, `TUNE.startStock`, `TUNE.crate`: the domino economy.
 - `TUNE.chunk`, `TUNE.crateChance`, `TUNE.powerChance`: how often crates and power-ups appear.
 - `TUNE.sprint*`, `TUNE.slow*`, `TUNE.shieldPause`: power-up strength.
 
-With these numbers, a test bot that always knows where every crate is lasts about 2¼ minutes.
+With these numbers, a test bot that always knows where every crate is lasts 2¼ to 3½ minutes,
+depending on how the crates fall.
 
 While playing in a desktop browser, the console has `knockOff.G` (the game state) and
 `knockOff.TUNE`. For example `knockOff.G.t = 60` jumps the chain to x2.4.
