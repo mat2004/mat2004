@@ -13,15 +13,22 @@ you're knocked off.
 - A couple of seconds in, the first domino is flicked. The chain falls along your line, in the
   order you laid it. **Lead** (top of the screen) is how many standing dominoes are left between
   the chain and you. At 0 you're knocked off.
-- **The chain keeps speeding up** (x2 at 43 s, x3 at 86 s, and on).
+- **The chain keeps speeding up**, slowly at first and then faster and faster (x2 at about 40 s,
+  x4 at 1:45, x6 at 2:30, x10 at 3:45). From about 2:45 it outruns even a full pocket, and only
+  boost pads, power-ups and your lead keep you alive.
 - **Your pocket** (bottom) holds the dominoes you can lay. Every step uses one.
-  - New ones are made over time: 2 a second while walking, **3.5 a second while standing still**.
+  - New ones are made over time: 2 a second while walking, **3.5 a second while standing still**,
+    and this **grows over the run** (x1.5 at 75 s, x2 at 2:30, up to x2.6 at 4 min). The pocket shows
+    the live rate, e.g. "+4.2/S STANDING".
   - With an empty pocket you can't move more than one step from your line. You can only creep
     forward as fast as new dominoes are made.
   - **The more dominoes you carry, the faster you walk**: x0.8 with 1 domino, rising evenly to
     x1.45 at 75 or more (shown as SPEED in the pocket panel). Running burns them, so you slow down again.
 - **Crates** come in three sizes: **+10**, **+25** and (rarely) **+50** dominoes, one or two in
-  every 1000×1000 square of floor. Edge arrows point to the nearest crates and power-ups.
+  every 1000×1000 square of floor, and more the longer you last (+1 at 90 s, +2 from 3 min).
+  Edge arrows point to the nearest crates and power-ups.
+- **Supply drops**: from 2 minutes, big crates (+25 and +50, sometimes a boost pad) fall from the sky
+  ahead of you, every 9 s at first and every 3 s by the end, so the last minute is a scramble.
 - **Boost pads** (pink, with arrows): run over one and you're launched the way you're heading, at up
   to 3.2× speed easing off over 0.8 s. The dominoes you lay mid-flight are free, and you can steer a little.
 - **Scenery**: little villages, groves of trees and rocks are solid, so you walk around them (you slide
@@ -43,6 +50,19 @@ you're knocked off.
 - If you get far ahead (more than 25), the chain speeds up to catch up. It always stays on your
   heels, and the camera zooms out as it gets close.
 - **Score** = dominoes you laid.
+
+### How long a round lasts
+
+`node tools/balance.js` plays whole rounds instantly with three bots (it needs Node and Playwright).
+With the current numbers and no upgrades:
+
+| Bot | Plays like | Median round |
+| --- | --- | --- |
+| human | sees only the screen, reacts every 0.6 s, skips some boost pads | about 3½ min (mostly 3:05–4:10) |
+| casual | sees a bit further, reacts every 0.5 s | about 4½ min |
+| skilled | knows where everything is, reacts instantly | about 4½ min |
+
+Upgrades and good perks push rounds longer.
 
 ## Between runs
 
@@ -95,7 +115,9 @@ Then open http://localhost:8000. Arrow keys or WASD walk, Space starts, P pauses
 - **`game.js`**, top of the file, holds the game rules:
   - `SP`, `DOM_H`, `DOM_W`: domino spacing and size. `PLAYER_SPEED`: walking speed at x1.
   - `TUNE.speedMin`, `TUNE.speedMax`, `TUNE.speedFull`: how walking speed grows with the dominoes you carry.
-  - `TUNE.chainRate`: how fast the chain falls over time (dominoes per second).
+  - `TUNE.chainRate`: how fast the chain falls over time (dominoes per second). This sets the round length most.
+  - `TUNE.genGrow`, `TUNE.crateGrow`, `TUNE.boostGrow`: how domino making, crates and boost pads grow over a run.
+  - `TUNE.dropStart`, `TUNE.dropEvery`: when supply drops begin and how often they come.
   - `TUNE.leash`, `TUNE.leashPull`: how far ahead you can get before the chain speeds up to catch up.
   - `TUNE.genMoving`, `TUNE.genIdle`, `TUNE.startStock`, `TUNE.maxStock`: the domino economy.
   - `TUNE.crates`, `TUNE.chunk`, `TUNE.cratesPerChunk`, `TUNE.boostChance`, `TUNE.powerChance`, `TUNE.coinLines`: what appears on the floor.
@@ -117,6 +139,7 @@ or `knockOff.G.t = 60` to jump the chain to x2.4.
 | `data.js` | Content: perks, missions, upgrades, runners, domino sets |
 | `game.js` | The game: rules, drawing, menus, saving, sound, touch and keyboard controls |
 | `manifest.json`, `icons/` | Home screen name and icon |
+| `tools/balance.js` | Balance check: bots play rounds instantly and report how long they last |
 
 There's no offline service worker yet, on purpose. While the game changes a lot, a cache would keep
 serving old versions. Add one when it settles (copy `water-tracker/sw.js`).

@@ -54,7 +54,14 @@
     speedMin: 0.8,         // walking speed with 1 domino in your pocket (x PLAYER_SPEED) ...
     speedMax: 1.45,        // ... and with speedFull or more. In between it grows evenly.
     speedFull: 75,
-    chainRate: t => 1.5 + 0.035 * t, // dominoes the chain topples per second, t = seconds played
+    // dominoes the chain topples per second, t = seconds played. It curves upward, so after
+    // about 3-4 minutes it outruns even a full pocket and only boosts and power-ups keep you ahead.
+    chainRate: t => 1.5 + 0.03 * t + 0.00013 * t * t,
+    genGrow: t => Math.min(2.6, 1 + t / 150), // domino making speeds up over the run (x2 at 2.5 min, at most x2.6)
+    crateGrow: t => Math.min(2, t / 90),      // extra crates in each new square of floor (+1 at 90 s, +2 from 3 min)
+    boostGrow: t => Math.min(0.7, t / 250),   // extra boost pads in each new square of floor
+    dropStart: 120,                  // supply drops: from 2 minutes, crates fall from the sky ahead of you ...
+    dropEvery: t => clamp(9 - (t - 120) / 20, 3, 9), // ... every 9 s at first, down to every 3 s
     leash: 25,             // when you're more than this many dominoes ahead ...
     leashPull: 0.2,        // ... the chain falls this much faster per extra domino, so it stays on your heels
     crates: {              // crate sizes: dominoes inside, half the drawn size, how often, Rush meter gain
@@ -67,15 +74,15 @@
     shieldPause: 2.5,      // shield: the chain stops this long when it would have caught you
     factoryTime: 8, factoryMult: 2,  // factory: dominoes are made this much faster, walking or standing
     chunk: 1000,           // the endless floor is filled with pickups one square of this size at a time
-    cratesPerChunk: [1, 2], // crates in each square
-    boostChance: 0.8,      // chance a square holds a boost pad
+    cratesPerChunk: [1, 2], // crates in each square at the start (TUNE.crateGrow adds more later)
+    boostChance: 0.8,      // boost pads in each square at the start (0.8 = 80% chance of one; TUNE.boostGrow adds more)
     boostTime: 0.8, boostMult: 3.2, // a boost pad launches you: up to 3.2x speed, easing off over 0.8 s, dominoes free
     prune: 3,              // the floor more than this many squares from the camera is forgotten (and made anew if you come back)
     powerChance: 0.18,     // chance a square holds a power-up
-    coinLines: [1, 2],     // lines of coins in each square
-    coinsPerLine: [5, 9],
+    coinLines: [0, 1],     // lines of coins in each square
+    coinsPerLine: [4, 7],
     rushTime: 5,           // Domino Rush: seconds of free golden dominoes ...
-    rushSpeed: 1.25,       // ... walking this much faster, and a coin for every second domino
+    rushSpeed: 1.25,       // ... walking this much faster, and a coin for every third domino
     rushDecay: 0.04,       // the Rush meter empties this much per second
     rushCoin: 0.03,        // meter gained per coin (crates: see `crates`)
     rushPower: 0.15,       // meter gained per power-up
@@ -205,6 +212,7 @@
       perk() { if (ok()) arp([1047, 1319, 1568], 0.08, 0.3, 0.1, 'sine'); },
       mission() { if (ok()) arp([659, 784, 988, 1319, 1568], 0.07, 0.22, 0.11, 'triangle'); },
       buy() { if (!ok()) return; burst(now(), 0.06, 2500, 2, 0.4); arp([784, 988, 1319], 0.06, 0.12, 0.12, 'triangle'); },
+      thud() { if (!ok()) return; const t = now(); burst(t, 0.12, 700, 1, 0.7, 'lowpass'); tone(t, 0.16, 150, 55, 0.35, 'sine'); },
       boost() { if (!ok()) return; const t = now(); burst(t, 0.35, 1400, 0.7, 0.5); tone(t, 0.3, 180, 900, 0.1, 'sawtooth'); },
       click() { if (ok()) tone(now(), 0.04, 900, 700, 0.06, 'triangle'); },
       deny() { if (ok()) tone(now(), 0.14, 220, 150, 0.1, 'square'); },
@@ -269,6 +277,7 @@
     items: [], coins: [], chunks: new Set(),
     solids: [], decor: [], decorChunks: new Set(), pruneT: 0, // houses, trees, rocks / flowers, grass, pebbles
     launch: null,           // a boost pad's launch while it lasts
+    dropT: 0,               // seconds to the next supply drop
     sprint: 0, slow: 0, shield: false, factory: 0,
     rush: 0, rushT: 0,      // Domino Rush meter (0..1) and time left while it's on
     perkLevels: {}, nextPerkAt: 0, choosing: null,
@@ -285,6 +294,9 @@
   const chainMult = () => TUNE.chainRate(G.t) / TUNE.chainRate(0);
   const speedForStock = n => lerp(TUNE.speedMin, TUNE.speedMax, clamp(n / TUNE.speedFull, 0, 1));
   const maxStock = () => TUNE.maxStock + G.mods.maxStock;
+  // dominoes made per second right now: grows over the run, more while standing still
+  const makeRate = moving => TUNE.genGrow(G.t) * (G.factory > 0 ? TUNE.factoryMult : 1) *
+    (moving ? TUNE.genMoving * G.mods.genMoving : TUNE.genIdle * G.mods.genIdle);
 
   function baseMods() {
     const m = { speed: 1, genIdle: 1, genMoving: 1, maxStock: 0, startStock: 0, magnet: 0, pickup: 1, powerTime: 1, powerChance: 1, freeEvery: 0, coinMult: 1, chainSlow: 1, rushGain: 1, rushTime: 0, shield: false };
@@ -312,7 +324,7 @@
       mods, stock: TUNE.startStock + mods.startStock, genProg: 0, tethered: false,
       run: { laid: 0, coins: 0, crates: 0, bigCrates: 0, powers: 0, rushes: 0, perks: 0, boosts: 0 },
       items: [], coins: [], chunks: new Set(), sprint: 0, slow: 0, shield: mods.shield, factory: 0,
-      solids: [], decor: [], decorChunks: new Set(), pruneT: 0, launch: null,
+      solids: [], decor: [], decorChunks: new Set(), pruneT: 0, launch: null, dropT: 0,
       rush: 0, rushT: 0, perkLevels: {}, nextPerkAt: TUNE.perkFirst, choosing: null,
       particles: [], texts: [], banner: null, hint: null,
       t: 0, nextFaster: 1.5, timeScale: 1, deadT: 0, final: null, newBest: false, adUsed: false,
@@ -450,7 +462,7 @@
       G.run.laid++;
       if (G.rushT > 0) {
         d.gold = true;
-        if (G.run.laid % 2 === 0) { G.run.coins += G.mods.coinMult; addParticle({ x, y, vy: -60, life: 0.5, size: 3, color: C.gold, round: true }); }
+        if (G.run.laid % 3 === 0) { G.run.coins += G.mods.coinMult; addParticle({ x, y, vy: -60, life: 0.5, size: 3, color: C.gold, round: true }); }
       }
     }
     // Crossing your own standing line: when that older domino falls it also knocks this one,
@@ -594,13 +606,31 @@
         if (!full || G.chunks.has(key)) continue;
         G.chunks.add(key);
         addScenery(i, j);
-        const n = randi(TUNE.cratesPerChunk[0], TUNE.cratesPerChunk[1]);
+        const n = randi(TUNE.cratesPerChunk[0], TUNE.cratesPerChunk[1]) + roll(TUNE.crateGrow(G.t));
         for (let k = 0; k < n; k++) addItem('crate', i, j);
-        if (Math.random() < TUNE.boostChance) addItem('boost', i, j);
+        for (let k = roll(TUNE.boostChance + TUNE.boostGrow(G.t)); k > 0; k--) addItem('boost', i, j);
         if (Math.random() < TUNE.powerChance * G.mods.powerChance) addItem(pick(['sprint', 'slow', 'shield', 'factory']), i, j);
         const lines = randi(TUNE.coinLines[0], TUNE.coinLines[1]);
         for (let k = 0; k < lines; k++) addCoinLine(i, j);
       }
+    }
+  }
+
+  // 2.3 -> 2 or 3 (3 with a 30% chance)
+  const roll = x => Math.floor(x) + (Math.random() < x % 1 ? 1 : 0);
+
+  // Late in a run, crates (and some boost pads) fall from the sky ahead of you.
+  function supplyDrop() {
+    const p = G.player;
+    for (let tries = 0; tries < 12; tries++) {
+      const a = Math.atan2(p.fy, p.fx) + rand(-0.8, 0.8), d = rand(240, 420);
+      const x = p.x + Math.cos(a) * d, y = p.y + Math.sin(a) * d;
+      if (hitsSolid(x, y, 30)) continue;
+      const boost = Math.random() < 0.25;
+      G.items.push({ type: boost ? 'boost' : 'crate', x, y, ci: Math.floor(x / TUNE.chunk), cj: Math.floor(y / TUNE.chunk),
+        t: rand(0, 6), rot: rand(-0.3, 0.3), size: boost ? null : Math.random() < 0.55 ? 'm' : 'l', fall: 0.9 });
+      if (!G.seen.drops) { G.seen.drops = true; showBanner('SUPPLY DROPS!', 'Crates are falling ahead of you', 2); }
+      return;
     }
   }
 
@@ -634,19 +664,19 @@
   function addHouse(x, y, ci, cj) {
     const long = rand(54, 74), short = rand(40, 50), horiz = Math.random() < 0.5;
     const w = horiz ? long : short, h = horiz ? short : long;
-    placeSolid({ kind: 'house', x, y, w, h, bound: Math.hypot(w, h) / 2, ci, cj, roof: pick(ROOFS), chimney: Math.random() < 0.75 ? rand(-0.3, 0.3) : null }, 22);
+    placeSolid({ kind: 'house', x, y, w, h, bound: Math.hypot(w, h) / 2, ci, cj, roof: pick(ROOFS), chimney: Math.random() < 0.75 ? rand(-0.3, 0.3) : null }, 40);
   }
 
   function addTree(x, y, ci, cj) {
     const r = rand(22, 36), blobs = [];
     for (let k = randi(3, 5); k > 0; k--) { const a = rand(0, Math.PI * 2), d = rand(0, r * 0.4); blobs.push({ dx: Math.cos(a) * d, dy: Math.sin(a) * d, r: r * rand(0.55, 0.75) }); }
-    placeSolid({ kind: 'tree', x, y, r: r * 0.7, size: r, bound: r, ci, cj, blobs }, 2);
+    placeSolid({ kind: 'tree', x, y, r: r * 0.7, size: r, bound: r * 0.7, ci, cj, blobs }, 40);
   }
 
   function addRock(x, y, ci, cj) {
     const r = rand(12, 30), pts = [], n = randi(7, 9);
     for (let k = 0; k < n; k++) { const a = (k / n) * Math.PI * 2 + rand(-0.2, 0.2); pts.push([Math.cos(a) * r * rand(0.82, 1.08), Math.sin(a) * r * rand(0.72, 0.95)]); }
-    placeSolid({ kind: 'rock', x, y, r: r * 0.85, bound: r, ci, cj, pts }, 10);
+    placeSolid({ kind: 'rock', x, y, r: r * 0.85, bound: r * 0.85, ci, cj, pts }, 40);
   }
 
   function addScenery(i, j) {
@@ -764,6 +794,11 @@
     for (let i = G.items.length - 1; i >= 0; i--) {
       const it = G.items[i];
       const r = (PLAYER_R + (it.type === 'crate' ? TUNE.crates[it.size].half + 2 : it.type === 'boost' ? 14 : 17)) * G.mods.pickup;
+      if (it.fall > 0) {
+        it.fall -= dt;
+        if (it.fall <= 0) { burstAt(it.x, it.y, 'rgba(225,230,255,0.8)', 12, 160); Sound.thud(); addShake(2); }
+        continue;
+      }
       if (Math.hypot(it.x - p.x, it.y - p.y) < r) { G.items.splice(i, 1); collect(it); }
     }
     const grab = (PLAYER_R + 10) * G.mods.pickup, mag = G.mods.magnet;
@@ -920,8 +955,7 @@
 
     // making new dominoes: a bit faster while you stand still
     if (G.stock < maxStock()) {
-      const factory = G.factory > 0 ? TUNE.factoryMult : 1;
-      G.genProg += dt * factory * (p.moving ? TUNE.genMoving * G.mods.genMoving : TUNE.genIdle * G.mods.genIdle);
+      G.genProg += dt * makeRate(p.moving);
       while (G.genProg >= 1) { G.genProg -= 1; G.stock++; }
     } else G.genProg = 0;
     if (G.tethered && G.stock < 1 && !G.seen.empty) {
@@ -951,14 +985,15 @@
       if (G.sprint > 0) G.sprint = Math.max(0, G.sprint - dt);
       if (G.slow > 0) G.slow = Math.max(0, G.slow - dt);
       if (G.factory > 0) G.factory = Math.max(0, G.factory - dt);
+      if (G.t >= TUNE.dropStart) { G.dropT -= dt; if (G.dropT <= 0) { G.dropT = TUNE.dropEvery(G.t); supplyDrop(); } }
       if (G.rushT > 0) G.rushT = Math.max(0, G.rushT - dt);
       else G.rush = Math.max(0, G.rush - TUNE.rushDecay * dt);
-      updatePlayer(dt, inputVector());
+      updatePlayer(dt, G.autopilot ? G.autopilot() : inputVector()); // autopilot: test bots only
       updateChain(dt);
       ensureWorld(true);
       if (G.state === 'play') {
         if (G.chainOn && chainMult() >= G.nextFaster) {
-          showBanner('FASTER!', 'The chain now falls x' + G.nextFaster.toFixed(1) + ' as fast');
+          showBanner('FASTER!', 'Chain x' + G.nextFaster.toFixed(1) + '  ·  you make dominoes x' + TUNE.genGrow(G.t).toFixed(1));
           G.nextFaster += 0.5;
           Sound.faster();
         }
@@ -1445,6 +1480,13 @@
       const bob = 1 + Math.sin(G.clock * 3 + it.t) * 0.05;
       ctx.save();
       ctx.translate(it.x, it.y);
+      if (it.fall > 0) { // dropping from the sky: its shadow grows as it comes down
+        const k = it.fall / 0.9, s = 1 - k * 0.6;
+        ctx.fillStyle = 'rgba(4,6,28,' + 0.4 * (1 - k) + ')';
+        ctx.beginPath(); ctx.ellipse(3, 6, 20 * s, 15 * s, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.translate(0, -k * k * 220);
+        ctx.scale(1 + k * 0.9, 1 + k * 0.9);
+      }
       if (it.type === 'crate') drawCrate(it.size, it.rot, bob);
       else if (it.type === 'boost') drawBoostPad();
       else {
@@ -1687,7 +1729,7 @@
     ctx.fillText(String(Math.floor(G.stock)), x + 62, cy - 4);
     ctx.font = '900 9px ' + FONT_UI; ctx.fillStyle = empty ? 'rgba(255,255,255,0.9)' : 'rgba(27,22,53,0.55)';
     const free = G.launch ? 'BOOST: FREE' : G.rushT > 0 ? 'RUSH: FREE' : G.sprint > 0 ? 'SPRINT: FREE' : null;
-    const label = empty ? 'STAND STILL!' : free || (G.factory > 0 ? 'MAKING x2' : G.player.moving ? 'IN YOUR POCKET' : 'MAKING FASTER');
+    const label = empty ? 'STAND STILL!' : free || ('+' + makeRate(G.player.moving).toFixed(1) + '/S ' + (G.player.moving ? 'WALKING' : 'STANDING'));
     ctx.fillText(label, x + 63, cy + 16);
     // walking speed, which grows with the pocket
     const spd = G.player.speedMult * G.mods.speed * (G.sprint > 0 ? TUNE.sprintMult : 1) * (G.rushT > 0 ? TUNE.rushSpeed : 1), sx = x + w - 30;
@@ -2250,5 +2292,6 @@
   requestAnimationFrame(frame);
 
   // handy in the browser console while tuning, e.g. knockOff.SAVE.coins = 5000 or knockOff.G.t = 60
-  window.knockOff = { G, TUNE, get SAVE() { return SAVE; }, get buttons() { return buttons; }, start: startGame };
+  // step and choosePerk let a test script play whole rounds instantly
+  window.knockOff = { G, TUNE, get SAVE() { return SAVE; }, get buttons() { return buttons; }, start: startGame, step: update, choosePerk };
 })();

@@ -66,17 +66,17 @@ window.KNOCKOFF_DATA = {
   // Three are active at a time. 'run' missions count one run; 'total' missions add up across runs.
   // After the last tier, targets keep growing by half each time.
   missions: [
-    { id: 'lay', stat: 'laid', scope: 'run', tiers: [150, 300, 500, 800, 1200],
+    { id: 'lay', stat: 'laid', scope: 'run', tiers: [250, 600, 1000, 1500, 2200],
       text: n => 'Lay ' + n + ' dominoes in one run' },
-    { id: 'coins', stat: 'coins', scope: 'run', tiers: [20, 50, 100, 180, 300],
+    { id: 'coins', stat: 'coins', scope: 'run', tiers: [30, 80, 150, 250, 400],
       text: n => 'Collect ' + n + ' coins in one run' },
-    { id: 'crates', stat: 'crates', scope: 'run', tiers: [3, 6, 10, 15, 22],
+    { id: 'crates', stat: 'crates', scope: 'run', tiers: [5, 12, 25, 40, 60],
       text: n => 'Grab ' + n + ' crates in one run' },
-    { id: 'survive', stat: 'time', scope: 'run', tiers: [45, 75, 110, 150, 200],
+    { id: 'survive', stat: 'time', scope: 'run', tiers: [60, 120, 180, 240, 300],
       text: n => 'Survive ' + n + ' seconds' },
-    { id: 'speed', stat: 'mult', scope: 'run', tiers: [2, 2.5, 3, 4, 5],
+    { id: 'speed', stat: 'mult', scope: 'run', tiers: [2, 3, 4, 6, 8],
       text: n => 'Last until the chain is x' + n },
-    { id: 'boost', stat: 'boosts', scope: 'run', tiers: [2, 4, 6, 9, 12],
+    { id: 'boost', stat: 'boosts', scope: 'run', tiers: [3, 8, 15, 25, 40],
       text: n => 'Hit ' + n + ' boost pads in one run' },
     { id: 'perks', stat: 'perks', scope: 'run', tiers: [2, 4, 6, 8, 10],
       text: n => 'Choose ' + n + ' perks in one run' },
@@ -86,7 +86,7 @@ window.KNOCKOFF_DATA = {
       text: n => 'Start Domino Rush ' + n + (n === 1 ? ' time' : ' times') },
     { id: 'powers', stat: 'powers', scope: 'total', tiers: [2, 5, 10, 20, 35],
       text: n => 'Pick up ' + n + ' power-ups' },
-    { id: 'total', stat: 'laid', scope: 'total', tiers: [1000, 3000, 8000, 20000, 50000],
+    { id: 'total', stat: 'laid', scope: 'total', tiers: [2000, 6000, 15000, 40000, 100000],
       text: n => 'Lay ' + n + ' dominoes in total' },
   ],
   missionReward: tier => 30 + 25 * tier, // coins
