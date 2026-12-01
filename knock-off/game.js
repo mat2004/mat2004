@@ -56,7 +56,7 @@
     speedFull: 75,
     // dominoes the chain topples per second, t = seconds played. It curves upward, so after
     // about 3-4 minutes it outruns even a full pocket and only boosts and power-ups keep you ahead.
-    chainRate: t => 1.5 + 0.03 * t + 0.00013 * t * t,
+    chainRate: t => 1.5 + 0.03 * t + 0.00015 * t * t,
     genGrow: t => Math.min(2.6, 1 + t / 150), // domino making speeds up over the run (x2 at 2.5 min, at most x2.6)
     crateGrow: t => Math.min(2, t / 90),      // extra crates in each new square of floor (+1 at 90 s, +2 from 3 min)
     boostGrow: t => Math.min(0.7, t / 250),   // extra boost pads in each new square of floor
@@ -64,10 +64,11 @@
     dropEvery: t => clamp(9 - (t - 120) / 20, 3, 9), // ... every 9 s at first, down to every 3 s
     leash: 25,             // when you're more than this many dominoes ahead ...
     leashPull: 0.2,        // ... the chain falls this much faster per extra domino, so it stays on your heels
-    crates: {              // crate sizes: dominoes inside, half the drawn size, how often, Rush meter gain
-      s: { value: 10, half: 12, weight: 0.55, rush: 0.1 },
-      m: { value: 25, half: 16, weight: 0.33, rush: 0.18 },
-      l: { value: 50, half: 21, weight: 0.12, rush: 0.3 },
+    crates: {              // crate sizes: dominoes inside, half the drawn size, how often, Rush meter gain,
+                           // and the little speed surge grabbing one gives you (seconds, top speed)
+      s: { value: 10, half: 12, weight: 0.55, rush: 0.1, surgeTime: 0.45, surgeMult: 1.35 },
+      m: { value: 25, half: 16, weight: 0.33, rush: 0.18, surgeTime: 0.55, surgeMult: 1.55 },
+      l: { value: 50, half: 21, weight: 0.12, rush: 0.3, surgeTime: 0.7, surgeMult: 1.8 },
     },
     sprintTime: 5, sprintMult: 1.5,  // sprint: faster, and the dominoes you lay are free
     slowTime: 6, slowMult: 0.5,      // slow-mo: the chain falls slower
@@ -76,7 +77,7 @@
     chunk: 1000,           // the endless floor is filled with pickups one square of this size at a time
     cratesPerChunk: [1, 2], // crates in each square at the start (TUNE.crateGrow adds more later)
     boostChance: 0.8,      // boost pads in each square at the start (0.8 = 80% chance of one; TUNE.boostGrow adds more)
-    boostTime: 0.8, boostMult: 3.2, // a boost pad launches you: up to 3.2x speed, easing off over 0.8 s, dominoes free
+    boostTime: 1.1, boostMult: 4.5, // a boost pad launches you: up to 4.5x speed, easing off over 1.1 s, dominoes free
     prune: 3,              // the floor more than this many squares from the camera is forgotten (and made anew if you come back)
     powerChance: 0.18,     // chance a square holds a power-up
     coinLines: [0, 1],     // lines of coins in each square
@@ -213,7 +214,9 @@
       mission() { if (ok()) arp([659, 784, 988, 1319, 1568], 0.07, 0.22, 0.11, 'triangle'); },
       buy() { if (!ok()) return; burst(now(), 0.06, 2500, 2, 0.4); arp([784, 988, 1319], 0.06, 0.12, 0.12, 'triangle'); },
       thud() { if (!ok()) return; const t = now(); burst(t, 0.12, 700, 1, 0.7, 'lowpass'); tone(t, 0.16, 150, 55, 0.35, 'sine'); },
-      boost() { if (!ok()) return; const t = now(); burst(t, 0.35, 1400, 0.7, 0.5); tone(t, 0.3, 180, 900, 0.1, 'sawtooth'); },
+      boost() { if (!ok()) return; const t = now(); burst(t, 0.4, 1400, 0.7, 0.5); tone(t, 0.3, 180, 900, 0.1, 'sawtooth'); tone(t + 0.02, 0.35, 300, 1400, 0.08, 'triangle'); },
+      boing() { if (!ok()) return; const t = now(); tone(t, 0.12, 260, 620, 0.12, 'sine'); tone(t + 0.1, 0.18, 620, 300, 0.09, 'sine'); },
+      bonk() { if (!ok()) return; const t = now(); burst(t, 0.08, 600, 2, 0.6, 'lowpass'); tone(t, 0.2, 520, 180, 0.15, 'square'); tone(t + 0.15, 0.3, 1500, 1400, 0.04, 'sine'); tone(t + 0.3, 0.3, 1700, 1600, 0.04, 'sine'); },
       click() { if (ok()) tone(now(), 0.04, 900, 700, 0.06, 'triangle'); },
       deny() { if (ok()) tone(now(), 0.14, 220, 150, 0.1, 'square'); },
       warn() { if (!ok()) return; const t = now(); tone(t, 0.12, 330, 300, 0.12, 'square'); tone(t + 0.13, 0.16, 247, 220, 0.12, 'square'); },
@@ -277,6 +280,8 @@
     items: [], coins: [], chunks: new Set(),
     solids: [], decor: [], decorChunks: new Set(), pruneT: 0, // houses, trees, rocks / flowers, grass, pebbles
     launch: null,           // a boost pad's launch while it lasts
+    surge: null,            // the little speed surge from grabbing a crate
+    rings: [],              // expanding shockwave rings (launches, landings)
     dropT: 0,               // seconds to the next supply drop
     sprint: 0, slow: 0, shield: false, factory: 0,
     rush: 0, rushT: 0,      // Domino Rush meter (0..1) and time left while it's on
@@ -319,12 +324,12 @@
     Object.assign(G, {
       doms: [], falling: [], front: -1, minStanding: 0,
       chainOn: false, chainDelay: TUNE.chainDelay, chainPause: 0,
-      player: { x: 0, y: 0, fx: 0, fy: -1, moving: false, walk: 0, dead: false, speedMult: 1 },
+      player: { x: 0, y: 0, fx: 0, fy: -1, moving: false, walk: 0, dead: false, speedMult: 1, ghosts: [], ghostT: 0, hop: 9, land: 9, dizzy: 0 },
       cam: { x: 0, y: -40 }, camZoom: 1,
       mods, stock: TUNE.startStock + mods.startStock, genProg: 0, tethered: false,
       run: { laid: 0, coins: 0, crates: 0, bigCrates: 0, powers: 0, rushes: 0, perks: 0, boosts: 0 },
       items: [], coins: [], chunks: new Set(), sprint: 0, slow: 0, shield: mods.shield, factory: 0,
-      solids: [], decor: [], decorChunks: new Set(), pruneT: 0, launch: null, dropT: 0,
+      solids: [], decor: [], decorChunks: new Set(), pruneT: 0, launch: null, surge: null, rings: [], dropT: 0,
       rush: 0, rushT: 0, perkLevels: {}, nextPerkAt: TUNE.perkFirst, choosing: null,
       particles: [], texts: [], banner: null, hint: null,
       t: 0, nextFaster: 1.5, timeScale: 1, deadT: 0, final: null, newBest: false, adUsed: false,
@@ -368,7 +373,14 @@
   // ------------------------------------------------------------------ effects
   function addShake(n) { G.shake = Math.max(G.shake, n); }
   function addParticle(o) { if (G.particles.length < 400) G.particles.push(Object.assign({ vx: 0, vy: 0, g: 0, drag: 3, rot: 0, spin: 0, round: false }, o, { max: o.life })); }
-  function addText(text, x, y, color, size) { G.texts.push({ text, x, y, color: color || '#fff', size: size || 18, t: 0, life: 1.1 }); }
+  function addText(text, x, y, color, size, wobble) { G.texts.push({ text, x, y, color: color || '#fff', size: size || 18, t: 0, life: 1.1, wobble }); }
+  function addRing(x, y, color, r, life) { G.rings.push({ x, y, color, r, t: 0, life }); }
+  function puff(x, y, n, speed) {
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2 + rand(-0.2, 0.2), sp = speed * rand(0.7, 1);
+      addParticle({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: rand(0.3, 0.5), size: rand(3.5, 6), color: 'rgba(240,242,255,0.85)', round: true, drag: 6 });
+    }
+  }
   function showBanner(text, sub, life) { G.banner = { text, sub, t: 0, life: life || 1.4 }; }
   function toast(title, text, coins) { G.toasts.push({ title, text, coins, t: 0, life: 2.8 }); if (G.toasts.length > 3) G.toasts.splice(1, 1); }
   function hint(text, key, life) {
@@ -765,14 +777,20 @@
       burstAt(it.x, it.y, C.woodLight, 10 + c.value / 3, 240);
       Sound.crate();
       addRush(c.rush);
+      G.surge = { t: 0, dur: c.surgeTime, mult: c.surgeMult }; // a little speed surge
+      G.player.hop = 0;
+      addRing(it.x, it.y, C.woodLight, 34 + c.half, 0.35);
       if (G.run.crates === 1) hint('The more dominoes you carry, the faster you run.', 'crate', 3.5);
     } else if (it.type === 'boost') {
       const p = G.player;
-      G.launch = { t: 0, dur: TUNE.boostTime, dx: p.fx, dy: p.fy };
+      G.launch = { t: 0, dur: TUNE.boostTime, dx: p.fx, dy: p.fy, spin: Math.random() < 0.5 ? -1 : 1 };
       G.run.boosts++;
-      addText('BOOST!', it.x, it.y - 20, BOOST.light, 18);
-      burstAt(it.x, it.y, BOOST.base, 18, 260);
-      addShake(4);
+      addText(pick(['WHEEE!', 'ZOOM!', 'YEET!', 'WOOSH!', 'BOING!']), it.x, it.y - 26, BOOST.light, 21, true);
+      addRing(it.x, it.y, BOOST.light, 80, 0.45);
+      addRing(it.x, it.y, '#ffffff', 50, 0.3);
+      puff(it.x, it.y, 12, 220);
+      burstAt(it.x, it.y, BOOST.base, 18, 300);
+      addShake(5);
       Sound.boost();
       addRush(0.08);
     } else {
@@ -930,8 +948,24 @@
       dx = Lc.dx; dy = Lc.dy; m = 1;
       launch = 1 + (TUNE.boostMult - 1) * Math.pow(1 - clamp(Lc.t / Lc.dur, 0, 1), 1.5);
       Lc.t += dt;
-      if (Lc.t >= Lc.dur) G.launch = null;
+      if (Lc.t >= Lc.dur) { G.launch = null; landing(p); }
       if (Math.random() < dt * 50) addParticle({ x: p.x - dx * 14 + rand(-8, 8), y: p.y - dy * 14 + rand(-8, 8), vx: -dx * 120, vy: -dy * 120, life: 0.35, size: 2.6, color: BOOST.light, round: true });
+    }
+    // grabbing a crate gives a little surge of speed that fades out
+    let surge = 1;
+    if (G.surge) {
+      const Sg = G.surge;
+      surge = 1 + (Sg.mult - 1) * Math.pow(1 - clamp(Sg.t / Sg.dur, 0, 1), 1.2);
+      Sg.t += dt;
+      if (Sg.t >= Sg.dur) G.surge = null;
+    }
+    p.hop += dt; p.land += dt; p.dizzy = Math.max(0, p.dizzy - dt);
+    // afterimages while launching or surging
+    for (const g of p.ghosts) g.age += dt;
+    while (p.ghosts.length && p.ghosts[0].age > 0.28) p.ghosts.shift();
+    if (G.launch || G.surge) {
+      p.ghostT -= dt;
+      if (p.ghostT <= 0) { p.ghostT = G.launch ? 0.03 : 0.05; p.ghosts.push({ x: p.x, y: p.y, age: 0, big: !!G.launch, lift: playerLift() }); }
     }
     p.moving = m > 0;
     // the more dominoes you carry, the faster you walk (eased, so a crate feels like a surge)
@@ -939,9 +973,17 @@
     p.speedMult += (target - p.speedMult) * (1 - Math.exp(-dt * 4));
     if (p.moving) {
       p.fx = dx; p.fy = dy;
-      const boost = (G.sprint > 0 ? TUNE.sprintMult : 1) * (G.rushT > 0 ? TUNE.rushSpeed : 1) * launch;
+      const boost = (G.sprint > 0 ? TUNE.sprintMult : 1) * (G.rushT > 0 ? TUNE.rushSpeed : 1) * launch * surge;
       const sp = PLAYER_SPEED * p.speedMult * G.mods.speed * boost * m;
-      p.x += dx * sp * dt; p.y += dy * sp * dt;
+      // move in small steps so a fast launch can't tunnel through a rock
+      const dist = sp * dt, steps = Math.max(1, Math.ceil(dist / 10));
+      for (let k = 0; k < steps; k++) {
+        const bx = p.x + (dx * dist) / steps, by = p.y + (dy * dist) / steps;
+        p.x = bx; p.y = by;
+        collideSolids(p);
+        const px = p.x - bx, py = p.y - by, push = Math.hypot(px, py);
+        if (G.launch && push > 1.5 && px * dx + py * dy < -0.6 * push) { bonk(p); break; } // flew into a wall
+      }
       p.walk += dt * 14 * p.speedMult;
       if ((G.sprint > 0 || G.rushT > 0) && Math.random() < dt * 30) addParticle({ x: p.x + rand(-6, 6), y: p.y + rand(-6, 6), life: 0.3, size: 3, color: C.gold, round: true });
       else if (p.speedMult > 1.1 && Math.random() < dt * 60 * (p.speedMult - 1)) {
@@ -963,6 +1005,31 @@
       hint('Out of dominoes! Stand still to make them faster.', 'empty', 4);
     }
     updatePickups(dt);
+  }
+
+  // how high the runner is in the air (a launch arcs up, a crate gives a little hop)
+  function playerLift() {
+    const p = G.player;
+    let lift = 0;
+    if (G.launch) lift += Math.sin(clamp(G.launch.t / G.launch.dur, 0, 1) * Math.PI) * 16;
+    if (p.hop < 0.35) lift += Math.sin((p.hop / 0.35) * Math.PI) * 7;
+    return lift;
+  }
+
+  function landing(p) {
+    p.land = 0;
+    puff(p.x, p.y, 10, 150);
+    addRing(p.x, p.y, 'rgba(255,255,255,0.9)', 36, 0.3);
+    Sound.boing();
+  }
+
+  function bonk(p) {
+    G.launch = null;
+    p.land = 0; p.dizzy = 1.2;
+    addText('BONK!', p.x, p.y - 26, C.gold, 20, true);
+    puff(p.x, p.y, 8, 120);
+    addShake(7);
+    Sound.bonk();
   }
 
   function update(dtReal) {
@@ -1026,7 +1093,7 @@
       tx = lerp(tx, lerp(p.x, f.x, 0.3), near);
       ty = lerp(ty, lerp(p.y, f.y, 0.3), near);
     }
-    const k = 1 - Math.exp(-dtReal * 5);
+    const k = 1 - Math.exp(-dtReal * (G.launch ? 10 : 5));
     G.cam.x += (tx - G.cam.x) * k;
     G.cam.y += (ty - G.cam.y) * k;
     G.camZoom += (tz - G.camZoom) * (1 - Math.exp(-dtReal * 2.5));
@@ -1039,6 +1106,7 @@
       q.vx *= f; q.vy = q.vy * f + q.g * dt;
       q.x += q.vx * dt; q.y += q.vy * dt; q.rot += q.spin * dt;
     }
+    for (let i = G.rings.length - 1; i >= 0; i--) { G.rings[i].t += dtReal; if (G.rings[i].t > G.rings[i].life) G.rings.splice(i, 1); }
     for (let i = G.texts.length - 1; i >= 0; i--) {
       const t = G.texts[i];
       t.t += dtReal; t.y -= 30 * dtReal;
@@ -1084,7 +1152,7 @@
   }
 
   // A character seen from above, facing (fx, fy). Ears and antennas sit behind the head.
-  function drawRunner(def, x, y, R, fx, fy, blink) {
+  function drawRunner(def, x, y, R, fx, fy, blink, happy) {
     const nx = -fy, ny = fx, ang = Math.atan2(fy, fx);
     const at = (f, n) => [x + fx * f * R + nx * n * R, y + fy * f * R + ny * n * R];
     for (const s of [-1, 1]) {
@@ -1130,6 +1198,11 @@
       const [ex, ey] = at(0.3, s * 0.32);
       if (def.eyes === 'led') {
         ctx.fillStyle = '#39f5ff'; rr(ctx, ex - R * 0.11, ey - R * 0.11, R * 0.22, blink ? R * 0.06 : R * 0.22, R * 0.04); ctx.fill();
+        continue;
+      }
+      if (happy) { // ^ ^
+        ctx.strokeStyle = C.ink; ctx.lineWidth = Math.max(1.3, R * 0.11); ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.arc(ex, ey + R * 0.07, R * 0.13, Math.PI * 1.15, Math.PI * 1.85); ctx.stroke();
         continue;
       }
       ctx.fillStyle = C.ink;
@@ -1515,9 +1588,20 @@
       ctx.beginPath(); ctx.ellipse(p.x, p.y, R * 1.35, R * 0.4, 0, 0, Math.PI * 2); ctx.fill();
       return;
     }
-    const step = p.moving ? Math.abs(Math.sin(p.walk)) : 0;
-    ctx.fillStyle = 'rgba(4,6,28,0.35)';
-    ctx.beginPath(); ctx.ellipse(p.x + 2, p.y + 5, R * 0.95, R * 0.75, 0, 0, Math.PI * 2); ctx.fill();
+    const Lc = G.launch, lift = playerLift();
+    const step = p.moving && !Lc ? Math.abs(Math.sin(p.walk)) : 0;
+    // the shadow stays on the floor and shrinks as you rise
+    const sh = 1 / (1 + lift / 28);
+    ctx.fillStyle = 'rgba(4,6,28,' + 0.35 * sh + ')';
+    ctx.beginPath(); ctx.ellipse(p.x + 2, p.y + 5, R * 0.95 * sh, R * 0.75 * sh, 0, 0, Math.PI * 2); ctx.fill();
+    // afterimages
+    for (const g of p.ghosts) {
+      const a = 1 - g.age / 0.28;
+      ctx.globalAlpha = a * (g.big ? 0.45 : 0.28);
+      ctx.fillStyle = g.big ? BOOST.base : def.body;
+      ctx.beginPath(); ctx.arc(g.x, g.y - g.lift, R * (0.55 + 0.45 * a), 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
     if (G.mods.magnet > 0 && G.state === 'play') { // magnet reach
       ctx.strokeStyle = 'rgba(255,213,74,0.18)'; ctx.lineWidth = 1.5; ctx.setLineDash([3, 6]);
       ctx.beginPath(); ctx.arc(p.x, p.y, G.mods.magnet, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
@@ -1529,11 +1613,29 @@
       ctx.globalAlpha = 1;
     }
     ctx.save();
-    ctx.translate(p.x, p.y - step * 3);
+    ctx.translate(p.x, p.y - step * 3 - lift);
     const sq = 1 + step * 0.06;
     ctx.scale(1 / sq, sq);
-    drawRunner(def, 0, 0, R, p.fx, p.fy, mod(G.clock, 3.4) < 0.1);
+    let grow = 1 + lift / 70, stretch = 1, spin = 0;
+    if (Lc) { // squash to wind up, then stretch like rubber and do a full spin
+      const k = clamp(Lc.t / Lc.dur, 0, 1);
+      stretch = k < 0.08 ? 1 - (k / 0.08) * 0.28 : 1 + 0.45 * Math.pow(1 - k, 2);
+      spin = easeOutCubic(clamp(k / 0.7, 0, 1)) * Math.PI * 2 * Lc.spin;
+    }
+    if (p.land < 0.5) grow *= 1 + 0.3 * Math.exp(-p.land * 8) * Math.cos(p.land * 28); // landing wobble
+    const ang = Math.atan2(p.fy, p.fx);
+    ctx.rotate(ang); ctx.scale(stretch * grow, grow / stretch); ctx.rotate(-ang);
+    ctx.rotate(spin);
+    drawRunner(def, 0, 0, R, p.fx, p.fy, mod(G.clock, 3.4) < 0.1, !!Lc);
     ctx.restore();
+    if (p.dizzy > 0) { // stars circling after a BONK
+      ctx.globalAlpha = Math.min(1, p.dizzy * 2);
+      for (let i = 0; i < 3; i++) {
+        const a = G.clock * 7 + (i * Math.PI * 2) / 3;
+        drawStar(p.x + Math.cos(a) * R * 0.95, p.y - R - 3 + Math.sin(a) * R * 0.35, 3.6, C.gold);
+      }
+      ctx.globalAlpha = 1;
+    }
     // pocket empty: a ring above you fills up while the next domino is being made
     if (G.state === 'play' && G.stock < 1) {
       ctx.lineWidth = 3;
@@ -1542,6 +1644,26 @@
       ctx.strokeStyle = C.gold;
       ctx.beginPath(); ctx.arc(p.x, p.y - R - 12, 6, -Math.PI / 2, -Math.PI / 2 + G.genProg * Math.PI * 2); ctx.stroke();
     }
+  }
+
+  function drawStar(x, y, r, color) {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const a = -Math.PI / 2 + (i * Math.PI) / 5, rad = i % 2 ? r * 0.45 : r;
+      if (i) ctx.lineTo(x + Math.cos(a) * rad, y + Math.sin(a) * rad); else ctx.moveTo(x + Math.cos(a) * rad, y + Math.sin(a) * rad);
+    }
+    ctx.closePath(); ctx.fill();
+  }
+
+  function drawRings() {
+    for (const r of G.rings) {
+      const k = r.t / r.life;
+      ctx.globalAlpha = 1 - k;
+      ctx.strokeStyle = r.color; ctx.lineWidth = 5 * (1 - k) + 1;
+      ctx.beginPath(); ctx.arc(r.x, r.y, r.r * easeOutCubic(k), 0, Math.PI * 2); ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
   }
 
   function drawParticles() {
@@ -1561,6 +1683,7 @@
       ctx.globalAlpha = k > 0.7 ? (1 - k) / 0.3 : 1;
       const s = easeOutBack(clamp(t.t / 0.18, 0, 1));
       ctx.save(); ctx.translate(t.x, t.y); ctx.scale(s, s);
+      if (t.wobble) ctx.rotate(Math.sin(t.t * 18) * 0.2 * (1 - k));
       outlined(t.text, 0, 0, t.size, t.color);
       ctx.restore();
     }
@@ -2257,6 +2380,7 @@
     drawDominoes(v);
     drawSolids(v);
     if (G.state === 'play') drawShortcuts();
+    drawRings();
     if (!G.player.dead) drawPlayer();
     drawParticles();
     drawTexts();

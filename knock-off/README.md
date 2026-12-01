@@ -14,8 +14,8 @@ you're knocked off.
   order you laid it. **Lead** (top of the screen) is how many standing dominoes are left between
   the chain and you. At 0 you're knocked off.
 - **The chain keeps speeding up**, slowly at first and then faster and faster (x2 at about 40 s,
-  x4 at 1:45, x6 at 2:30, x10 at 3:45). From about 2:45 it outruns even a full pocket, and only
-  boost pads, power-ups and your lead keep you alive.
+  x4 at 1:40, x6 at 2:25, x10 at 3:35). From about 2:35 it outruns even a full pocket, and only
+  boost pads, crate surges, power-ups and your lead keep you alive.
 - **Your pocket** (bottom) holds the dominoes you can lay. Every step uses one.
   - New ones are made over time: 2 a second while walking, **3.5 a second while standing still**,
     and this **grows over the run** (x1.5 at 75 s, x2 at 2:30, up to x2.6 at 4 min). The pocket shows
@@ -24,13 +24,17 @@ you're knocked off.
     forward as fast as new dominoes are made.
   - **The more dominoes you carry, the faster you walk**: x0.8 with 1 domino, rising evenly to
     x1.45 at 75 or more (shown as SPEED in the pocket panel). Running burns them, so you slow down again.
-- **Crates** come in three sizes: **+10**, **+25** and (rarely) **+50** dominoes, one or two in
+- **Crates** come in three sizes: **+10**, **+25** and (rarely) **+50** dominoes. Grabbing one also gives
+  you a little speed surge with a hop (x1.35, x1.55 or x1.8 at first, fading over about half a second). One or two in
   every 1000×1000 square of floor, and more the longer you last (+1 at 90 s, +2 from 3 min).
   Edge arrows point to the nearest crates and power-ups.
 - **Supply drops**: from 2 minutes, big crates (+25 and +50, sometimes a boost pad) fall from the sky
   ahead of you, every 9 s at first and every 3 s by the end, so the last minute is a scramble.
 - **Boost pads** (pink, with arrows): run over one and you're launched the way you're heading, at up
-  to 3.2× speed easing off over 0.8 s. The dominoes you lay mid-flight are free, and you can steer a little.
+  to 4.5× speed easing off over 1.1 s. The dominoes you lay mid-flight are free, and you can steer a little.
+  The runner squashes, stretches like rubber, does a spin with happy ^ ^ eyes and leaves pink afterimages,
+  then lands with a wobble. Fly head-first into a house, tree or rock and you **BONK** off it (the launch ends
+  and stars circle your head for a moment).
 - **Scenery**: little villages, groves of trees and rocks are solid, so you walk around them (you slide
   along their edges). Flowers, grass and pebbles are just for looks. Nothing spawns inside scenery.
 - **Coins** lie around in lines. They pay for upgrades and skins.
@@ -58,9 +62,9 @@ With the current numbers and no upgrades:
 
 | Bot | Plays like | Median round |
 | --- | --- | --- |
-| human | sees only the screen, reacts every 0.6 s, skips some boost pads | about 3½ min (mostly 3:05–4:10) |
+| human | sees only the screen, reacts every 0.6 s, skips some boost pads | about 3½ min (mostly 3:20–4:05) |
 | casual | sees a bit further, reacts every 0.5 s | about 4½ min |
-| skilled | knows where everything is, reacts instantly | about 4½ min |
+| skilled | knows where everything is, reacts instantly | about 4¾ min |
 
 Upgrades and good perks push rounds longer.
 
