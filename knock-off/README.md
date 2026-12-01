@@ -13,25 +13,29 @@ you're knocked off.
 - A couple of seconds in, the first domino is flicked. The chain falls along your line, in the
   order you laid it. **Lead** (top of the screen) is how many standing dominoes are left between
   the chain and you. At 0 you're knocked off.
-- **The chain keeps speeding up**, slowly at first and then faster and faster (x2 at about 40 s,
-  x4 at 1:40, x6 at 2:25, x10 at 3:35). From about 2:35 it outruns even a full pocket, and only
+- **The chain keeps speeding up**, gently at first and then faster and faster (x2 at about 1:00,
+  x4 at 2:00, x6 at 2:40, x10 at 3:45). From about 2:50 it outruns even a full pocket, and only
   boost pads, crate surges, power-ups and your lead keep you alive.
-- **Your pocket** (bottom) holds the dominoes you can lay. Every step uses one.
-  - New ones are made over time: 2 a second while walking, **3.5 a second while standing still**,
+- **Your pocket** (bottom) holds the dominoes you can lay, **50 at most** (shown as "37/50"). Every step uses one.
+  - The Deep Pockets perk (+25, up to 3 times) and the Big Pocket upgrade (+10 per level) let you carry more.
+    When the pocket is full, making stops and a crate that doesn't fit says POCKET FULL.
+  - New ones are made over time: 1.3 a second while walking, **2.4 a second while standing still**,
     and this **grows over the run** (x1.5 at 75 s, x2 at 2:30, up to x2.6 at 4 min). The pocket shows
-    the live rate, e.g. "+4.2/S STANDING".
+    the live rate, e.g. "+3.1/S STANDING".
   - With an empty pocket you can't move more than one step from your line. You can only creep
     forward as fast as new dominoes are made.
   - **The more dominoes you carry, the faster you walk**: x0.8 with 1 domino, rising evenly to
-    x1.45 at 75 or more (shown as SPEED in the pocket panel). Running burns them, so you slow down again.
+    x1.45 at 50 or more (shown as SPEED in the pocket panel). Running burns them, so you slow down again.
 - **Crates** come in three sizes: **+10**, **+25** and (rarely) **+50** dominoes. Grabbing one also gives
   you a little speed surge with a hop (x1.35, x1.55 or x1.8 at first, fading over about half a second). One or two in
-  every 1000×1000 square of floor, and more the longer you last (+1 at 90 s, +2 from 3 min).
+  every 1000×1000 square of floor, and more the longer you last (+1 at 1:00, +2 from 2:00).
   Edge arrows point to the nearest crates and power-ups.
-- **Supply drops**: from 2 minutes, big crates (+25 and +50, sometimes a boost pad) fall from the sky
-  ahead of you, every 9 s at first and every 3 s by the end, so the last minute is a scramble.
+- **Supply drops**: from 1:15, big crates (+25 and +50, sometimes a boost pad) fall from the sky
+  ahead of you, every 12 s at first and every 3 s from about 3:00, so the end is a scramble.
 - **Boost pads** (pink, with arrows): run over one and you're launched the way you're heading, at up
-  to 4.5× speed easing off over 1.1 s. The dominoes you lay mid-flight are free, and you can steer a little.
+  to 4.5× speed easing off over 1.1 s, and you can steer a little. **A launch costs dominoes**: the ones you
+  lay mid-flight come out of your pocket (a full flight is about 20–25), and it always costs at least 10% of
+  what you were carrying, even if you bonk early. If the pocket runs dry mid-flight you keep flying.
   The runner squashes, stretches like rubber, does a spin with happy ^ ^ eyes and leaves pink afterimages,
   then lands with a wobble. Fly head-first into a house, tree or rock and you **BONK** off it (the launch ends
   and stars circle your head for a moment).
@@ -62,7 +66,7 @@ With the current numbers and no upgrades:
 
 | Bot | Plays like | Median round |
 | --- | --- | --- |
-| human | sees only the screen, reacts every 0.6 s, skips some boost pads | about 3½ min (mostly 3:20–4:05) |
+| human | sees only the screen, reacts every 0.6 s, skips some boost pads | about 3½ min (mostly 2:50–4:00) |
 | casual | sees a bit further, reacts every 0.5 s | about 4½ min |
 | skilled | knows where everything is, reacts instantly | about 4¾ min |
 
@@ -125,7 +129,8 @@ Then open http://localhost:8000. Arrow keys or WASD walk, Space starts, P pauses
   - `TUNE.leash`, `TUNE.leashPull`: how far ahead you can get before the chain speeds up to catch up.
   - `TUNE.genMoving`, `TUNE.genIdle`, `TUNE.startStock`, `TUNE.maxStock`: the domino economy.
   - `TUNE.crates`, `TUNE.chunk`, `TUNE.cratesPerChunk`, `TUNE.boostChance`, `TUNE.powerChance`, `TUNE.coinLines`: what appears on the floor.
-  - `TUNE.boostTime`, `TUNE.boostMult`: how far a boost pad throws you.
+  - `TUNE.boostTime`, `TUNE.boostMult`: how far a boost pad throws you. `TUNE.boostCost`: the least share of your pocket a launch costs.
+  - `TUNE.maxStock`, `TUNE.speedFull`: the pocket limit and how many dominoes you need for top speed.
   - `addScenery()` in `game.js`: how many houses, trees and rocks each square gets.
   - `TUNE.sprint*`, `TUNE.slow*`, `TUNE.shieldPause`, `TUNE.factory*`: power-up strength.
   - `TUNE.rush*`: Domino Rush. `TUNE.perk*`: when perks are offered. `TUNE.adCoins`: coins per shop ad.

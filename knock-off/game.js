@@ -48,20 +48,20 @@
     startStock: 20,        // dominoes in your pocket at the start
     startLine: 5,          // dominoes already standing behind you
     chainDelay: 2.2,       // seconds before the first domino is flicked
-    genMoving: 2.0,        // dominoes you make per second while walking
-    genIdle: 3.5,          // ... and while standing still
-    maxStock: 99,
+    genMoving: 1.3,        // dominoes you make per second while walking
+    genIdle: 2.4,          // ... and while standing still
+    maxStock: 50,          // how many dominoes your pocket holds (Deep Pockets perk and Big Pocket upgrade add more)
     speedMin: 0.8,         // walking speed with 1 domino in your pocket (x PLAYER_SPEED) ...
     speedMax: 1.45,        // ... and with speedFull or more. In between it grows evenly.
-    speedFull: 75,
+    speedFull: 50,
     // dominoes the chain topples per second, t = seconds played. It curves upward, so after
     // about 3-4 minutes it outruns even a full pocket and only boosts and power-ups keep you ahead.
-    chainRate: t => 1.5 + 0.03 * t + 0.00015 * t * t,
+    chainRate: t => 1.5 + 0.015 * t + 0.0002 * t * t,
     genGrow: t => Math.min(2.6, 1 + t / 150), // domino making speeds up over the run (x2 at 2.5 min, at most x2.6)
-    crateGrow: t => Math.min(2, t / 90),      // extra crates in each new square of floor (+1 at 90 s, +2 from 3 min)
+    crateGrow: t => Math.min(2, t / 60),      // extra crates in each new square of floor (+1 at 1 min, +2 from 2 min)
     boostGrow: t => Math.min(0.7, t / 250),   // extra boost pads in each new square of floor
-    dropStart: 120,                  // supply drops: from 2 minutes, crates fall from the sky ahead of you ...
-    dropEvery: t => clamp(9 - (t - 120) / 20, 3, 9), // ... every 9 s at first, down to every 3 s
+    dropStart: 75,                   // supply drops: from 1:15, crates fall from the sky ahead of you ...
+    dropEvery: t => clamp(12 - (t - 75) / 12, 3, 12), // ... every 12 s at first, down to every 3 s (from about 3:00)
     leash: 25,             // when you're more than this many dominoes ahead ...
     leashPull: 0.2,        // ... the chain falls this much faster per extra domino, so it stays on your heels
     crates: {              // crate sizes: dominoes inside, half the drawn size, how often, Rush meter gain,
@@ -77,7 +77,8 @@
     chunk: 1000,           // the endless floor is filled with pickups one square of this size at a time
     cratesPerChunk: [1, 2], // crates in each square at the start (TUNE.crateGrow adds more later)
     boostChance: 0.8,      // boost pads in each square at the start (0.8 = 80% chance of one; TUNE.boostGrow adds more)
-    boostTime: 1.1, boostMult: 4.5, // a boost pad launches you: up to 4.5x speed, easing off over 1.1 s, dominoes free
+    boostTime: 1.1, boostMult: 4.5, // a boost pad launches you: up to 4.5x speed, easing off over 1.1 s
+    boostCost: 0.1,        // a launch lays dominoes from your pocket and costs at least this share of what you carry
     prune: 3,              // the floor more than this many squares from the camera is forgotten (and made anew if you come back)
     powerChance: 0.18,     // chance a square holds a power-up
     coinLines: [0, 1],     // lines of coins in each square
@@ -326,7 +327,7 @@
       chainOn: false, chainDelay: TUNE.chainDelay, chainPause: 0,
       player: { x: 0, y: 0, fx: 0, fy: -1, moving: false, walk: 0, dead: false, speedMult: 1, ghosts: [], ghostT: 0, hop: 9, land: 9, dizzy: 0 },
       cam: { x: 0, y: -40 }, camZoom: 1,
-      mods, stock: TUNE.startStock + mods.startStock, genProg: 0, tethered: false,
+      mods, stock: Math.min(TUNE.startStock + mods.startStock, TUNE.maxStock + mods.maxStock), genProg: 0, tethered: false,
       run: { laid: 0, coins: 0, crates: 0, bigCrates: 0, powers: 0, rushes: 0, perks: 0, boosts: 0 },
       items: [], coins: [], chunks: new Set(), sprint: 0, slow: 0, shield: mods.shield, factory: 0,
       solids: [], decor: [], decorChunks: new Set(), pruneT: 0, launch: null, surge: null, rings: [], dropT: 0,
@@ -506,7 +507,7 @@
       const last = lastDom();
       const dx = p.x - last.x, dy = p.y - last.y, d = Math.hypot(dx, dy);
       if (d < SP) return;
-      let free = G.sprint > 0 || G.rushT > 0 || !!G.launch || demo();
+      let free = G.sprint > 0 || G.rushT > 0 || demo();
       if (!free && G.mods.freeEvery && (G.run.laid + 1) % G.mods.freeEvery === 0) free = true; // Thrifty perk
       if (!free && G.stock < 1) {
         const k = (SP - 0.01) / d;
@@ -514,7 +515,8 @@
         G.tethered = true;
         return;
       }
-      if (!free) G.stock--;
+      if (!free && G.launch && G.stock < 1) free = true; // pocket ran dry mid-flight: keep flying
+      if (!free) { G.stock--; if (G.launch) G.launch.paid++; }
       place(last.x + (dx / d) * SP, last.y + (dy / d) * SP);
     }
   }
@@ -770,10 +772,14 @@
   function collect(it) {
     if (it.type === 'crate') {
       const c = TUNE.crates[it.size];
-      G.stock = Math.min(maxStock(), G.stock + c.value);
+      const got = Math.max(0, Math.min(c.value, maxStock() - Math.floor(G.stock)));
+      G.stock += got;
       G.run.crates++;
       if (it.size === 'l') G.run.bigCrates++;
-      addText('+' + c.value + ' DOMINOES', it.x, it.y - 18, C.gold, it.size === 'l' ? 20 : 16);
+      if (got < c.value) {
+        addText(got > 0 ? '+' + got + '  POCKET FULL' : 'POCKET FULL', it.x, it.y - 18, '#ffb86b', 16);
+        hint('Your pocket is full. The Deep Pockets perk and the Big Pocket upgrade let you carry more.', 'full', 4.5);
+      } else addText('+' + c.value + ' DOMINOES', it.x, it.y - 18, C.gold, it.size === 'l' ? 20 : 16);
       burstAt(it.x, it.y, C.woodLight, 10 + c.value / 3, 240);
       Sound.crate();
       addRush(c.rush);
@@ -783,7 +789,8 @@
       if (G.run.crates === 1) hint('The more dominoes you carry, the faster you run.', 'crate', 3.5);
     } else if (it.type === 'boost') {
       const p = G.player;
-      G.launch = { t: 0, dur: TUNE.boostTime, dx: p.fx, dy: p.fy, spin: Math.random() < 0.5 ? -1 : 1 };
+      // the flight lays dominoes from your pocket and costs at least 10% of what you carry
+      G.launch = { t: 0, dur: TUNE.boostTime, dx: p.fx, dy: p.fy, spin: Math.random() < 0.5 ? -1 : 1, paid: 0, min: Math.ceil(G.stock * TUNE.boostCost) };
       G.run.boosts++;
       addText(pick(['WHEEE!', 'ZOOM!', 'YEET!', 'WOOSH!', 'BOING!']), it.x, it.y - 26, BOOST.light, 21, true);
       addRing(it.x, it.y, BOOST.light, 80, 0.45);
@@ -948,7 +955,7 @@
       dx = Lc.dx; dy = Lc.dy; m = 1;
       launch = 1 + (TUNE.boostMult - 1) * Math.pow(1 - clamp(Lc.t / Lc.dur, 0, 1), 1.5);
       Lc.t += dt;
-      if (Lc.t >= Lc.dur) { G.launch = null; landing(p); }
+      if (Lc.t >= Lc.dur) { endLaunch(); landing(p); }
       if (Math.random() < dt * 50) addParticle({ x: p.x - dx * 14 + rand(-8, 8), y: p.y - dy * 14 + rand(-8, 8), vx: -dx * 120, vy: -dy * 120, life: 0.35, size: 2.6, color: BOOST.light, round: true });
     }
     // grabbing a crate gives a little surge of speed that fades out
@@ -1023,8 +1030,19 @@
     Sound.boing();
   }
 
-  function bonk(p) {
+  // When a launch ends, charge whatever is left of its minimum cost and show what it cost.
+  function endLaunch() {
+    const Lc = G.launch, p = G.player;
+    if (!Lc) return;
     G.launch = null;
+    const owed = Math.min(Math.max(0, Lc.min - Lc.paid), Math.floor(G.stock));
+    G.stock -= owed;
+    const total = Lc.paid + owed;
+    if (total > 0 && G.state === 'play') addText('-' + total + ' DOMINOES', p.x, p.y + 26, '#ff9fb0', 14);
+  }
+
+  function bonk(p) {
+    endLaunch();
     p.land = 0; p.dizzy = 1.2;
     addText('BONK!', p.x, p.y - 26, C.gold, 20, true);
     puff(p.x, p.y, 8, 120);
@@ -1848,11 +1866,15 @@
     ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.2; ctx.beginPath(); ctx.moveTo(ix - 4, iy); ctx.lineTo(ix + 4, iy); ctx.stroke();
     drawPips(ix, iy - 6.5, 12, 2, '#fff'); drawPips(ix, iy + 6.5, 12, 1, '#fff');
     ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-    ctx.font = '30px ' + FONT_DISPLAY; ctx.fillStyle = empty ? '#fff' : C.ink;
-    ctx.fillText(String(Math.floor(G.stock)), x + 62, cy - 4);
+    const full = G.stock >= maxStock() && G.state === 'play';
+    ctx.font = '30px ' + FONT_DISPLAY; ctx.fillStyle = empty ? '#fff' : full ? C.goldDark : C.ink;
+    const num = String(Math.floor(G.stock)), nw = ctx.measureText(num).width;
+    ctx.fillText(num, x + 62, cy - 4);
+    ctx.font = '15px ' + FONT_DISPLAY; ctx.fillStyle = empty ? 'rgba(255,255,255,0.75)' : 'rgba(27,22,53,0.4)';
+    ctx.fillText('/' + maxStock(), x + 64 + nw, cy + 1);
     ctx.font = '900 9px ' + FONT_UI; ctx.fillStyle = empty ? 'rgba(255,255,255,0.9)' : 'rgba(27,22,53,0.55)';
-    const free = G.launch ? 'BOOST: FREE' : G.rushT > 0 ? 'RUSH: FREE' : G.sprint > 0 ? 'SPRINT: FREE' : null;
-    const label = empty ? 'STAND STILL!' : free || ('+' + makeRate(G.player.moving).toFixed(1) + '/S ' + (G.player.moving ? 'WALKING' : 'STANDING'));
+    const free = G.launch ? 'BOOSTING' : G.rushT > 0 ? 'RUSH: FREE' : G.sprint > 0 ? 'SPRINT: FREE' : null;
+    const label = empty ? 'STAND STILL!' : free || (full ? 'POCKET FULL' : '+' + makeRate(G.player.moving).toFixed(1) + '/S ' + (G.player.moving ? 'WALKING' : 'STANDING'));
     ctx.fillText(label, x + 63, cy + 16);
     // walking speed, which grows with the pocket
     const spd = G.player.speedMult * G.mods.speed * (G.sprint > 0 ? TUNE.sprintMult : 1) * (G.rushT > 0 ? TUNE.rushSpeed : 1), sx = x + w - 30;
