@@ -78,7 +78,7 @@
     cratesPerChunk: [1, 2], // crates in each square at the start (TUNE.crateGrow adds more later)
     boostChance: 0.8,      // boost pads in each square at the start (0.8 = 80% chance of one; TUNE.boostGrow adds more)
     boostTime: 1.1, boostMult: 4.5, // a boost pad launches you: up to 4.5x speed, easing off over 1.1 s
-    boostCost: 0.1,        // a launch lays dominoes from your pocket and costs at least this share of what you carry
+    boostCost: 0.1,        // a launch costs this share of what you carry (rounded up), paid at takeoff; dominoes laid in flight are free
     prune: 3,              // the floor more than this many squares from the camera is forgotten (and made anew if you come back)
     powerChance: 0.18,     // chance a square holds a power-up
     coinLines: [0, 1],     // lines of coins in each square
@@ -507,7 +507,7 @@
       const last = lastDom();
       const dx = p.x - last.x, dy = p.y - last.y, d = Math.hypot(dx, dy);
       if (d < SP) return;
-      let free = G.sprint > 0 || G.rushT > 0 || demo();
+      let free = G.sprint > 0 || G.rushT > 0 || !!G.launch || demo();
       if (!free && G.mods.freeEvery && (G.run.laid + 1) % G.mods.freeEvery === 0) free = true; // Thrifty perk
       if (!free && G.stock < 1) {
         const k = (SP - 0.01) / d;
@@ -515,8 +515,7 @@
         G.tethered = true;
         return;
       }
-      if (!free && G.launch && G.stock < 1) free = true; // pocket ran dry mid-flight: keep flying
-      if (!free) { G.stock--; if (G.launch) G.launch.paid++; }
+      if (!free) G.stock--;
       place(last.x + (dx / d) * SP, last.y + (dy / d) * SP);
     }
   }
@@ -789,8 +788,11 @@
       if (G.run.crates === 1) hint('The more dominoes you carry, the faster you run.', 'crate', 3.5);
     } else if (it.type === 'boost') {
       const p = G.player;
-      // the flight lays dominoes from your pocket and costs at least 10% of what you carry
-      G.launch = { t: 0, dur: TUNE.boostTime, dx: p.fx, dy: p.fy, spin: Math.random() < 0.5 ? -1 : 1, paid: 0, min: Math.ceil(G.stock * TUNE.boostCost) };
+      // a launch costs a flat 10% of what you carry, paid at takeoff; the dominoes laid in flight are free
+      const cost = Math.min(Math.floor(G.stock), Math.ceil(G.stock * TUNE.boostCost));
+      G.stock -= cost;
+      if (cost > 0) addText('-' + cost + ' DOMINOES', it.x, it.y + 26, '#ff9fb0', 14);
+      G.launch = { t: 0, dur: TUNE.boostTime, dx: p.fx, dy: p.fy, spin: Math.random() < 0.5 ? -1 : 1 };
       G.run.boosts++;
       addText(pick(['WHEEE!', 'ZOOM!', 'YEET!', 'WOOSH!', 'BOING!']), it.x, it.y - 26, BOOST.light, 21, true);
       addRing(it.x, it.y, BOOST.light, 80, 0.45);
@@ -1030,16 +1032,7 @@
     Sound.boing();
   }
 
-  // When a launch ends, charge whatever is left of its minimum cost and show what it cost.
-  function endLaunch() {
-    const Lc = G.launch, p = G.player;
-    if (!Lc) return;
-    G.launch = null;
-    const owed = Math.min(Math.max(0, Lc.min - Lc.paid), Math.floor(G.stock));
-    G.stock -= owed;
-    const total = Lc.paid + owed;
-    if (total > 0 && G.state === 'play') addText('-' + total + ' DOMINOES', p.x, p.y + 26, '#ff9fb0', 14);
-  }
+  function endLaunch() { G.launch = null; }
 
   function bonk(p) {
     endLaunch();
@@ -1873,7 +1866,7 @@
     ctx.font = '15px ' + FONT_DISPLAY; ctx.fillStyle = empty ? 'rgba(255,255,255,0.75)' : 'rgba(27,22,53,0.4)';
     ctx.fillText('/' + maxStock(), x + 64 + nw, cy + 1);
     ctx.font = '900 9px ' + FONT_UI; ctx.fillStyle = empty ? 'rgba(255,255,255,0.9)' : 'rgba(27,22,53,0.55)';
-    const free = G.launch ? 'BOOSTING' : G.rushT > 0 ? 'RUSH: FREE' : G.sprint > 0 ? 'SPRINT: FREE' : null;
+    const free = G.launch ? 'BOOST: FREE' : G.rushT > 0 ? 'RUSH: FREE' : G.sprint > 0 ? 'SPRINT: FREE' : null;
     const label = empty ? 'STAND STILL!' : free || (full ? 'POCKET FULL' : '+' + makeRate(G.player.moving).toFixed(1) + '/S ' + (G.player.moving ? 'WALKING' : 'STANDING'));
     ctx.fillText(label, x + 63, cy + 16);
     // walking speed, which grows with the pocket

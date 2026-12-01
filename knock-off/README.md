@@ -33,9 +33,8 @@ you're knocked off.
 - **Supply drops**: from 1:15, big crates (+25 and +50, sometimes a boost pad) fall from the sky
   ahead of you, every 12 s at first and every 3 s from about 3:00, so the end is a scramble.
 - **Boost pads** (pink, with arrows): run over one and you're launched the way you're heading, at up
-  to 4.5× speed easing off over 1.1 s, and you can steer a little. **A launch costs dominoes**: the ones you
-  lay mid-flight come out of your pocket (a full flight is about 20–25), and it always costs at least 10% of
-  what you were carrying, even if you bonk early. If the pocket runs dry mid-flight you keep flying.
+  to 4.5× speed easing off over 1.1 s, and you can steer a little. **A launch costs 10% of the dominoes you
+  carry** (rounded up, shown as "−5 DOMINOES"), paid at takeoff; the dominoes you lay mid-flight are free.
   The runner squashes, stretches like rubber, does a spin with happy ^ ^ eyes and leaves pink afterimages,
   then lands with a wobble. Fly head-first into a house, tree or rock and you **BONK** off it (the launch ends
   and stars circle your head for a moment).
@@ -66,7 +65,7 @@ With the current numbers and no upgrades:
 
 | Bot | Plays like | Median round |
 | --- | --- | --- |
-| human | sees only the screen, reacts every 0.6 s, skips some boost pads | about 3½ min (mostly 2:50–4:00) |
+| human | sees only the screen, reacts every 0.6 s, skips some boost pads | about 3½ min (mostly 3:00–4:15) |
 | casual | sees a bit further, reacts every 0.5 s | about 4½ min |
 | skilled | knows where everything is, reacts instantly | about 4¾ min |
 
@@ -129,7 +128,7 @@ Then open http://localhost:8000. Arrow keys or WASD walk, Space starts, P pauses
   - `TUNE.leash`, `TUNE.leashPull`: how far ahead you can get before the chain speeds up to catch up.
   - `TUNE.genMoving`, `TUNE.genIdle`, `TUNE.startStock`, `TUNE.maxStock`: the domino economy.
   - `TUNE.crates`, `TUNE.chunk`, `TUNE.cratesPerChunk`, `TUNE.boostChance`, `TUNE.powerChance`, `TUNE.coinLines`: what appears on the floor.
-  - `TUNE.boostTime`, `TUNE.boostMult`: how far a boost pad throws you. `TUNE.boostCost`: the least share of your pocket a launch costs.
+  - `TUNE.boostTime`, `TUNE.boostMult`: how far a boost pad throws you. `TUNE.boostCost`: the share of your pocket a launch costs.
   - `TUNE.maxStock`, `TUNE.speedFull`: the pocket limit and how many dominoes you need for top speed.
   - `addScenery()` in `game.js`: how many houses, trees and rocks each square gets.
   - `TUNE.sprint*`, `TUNE.slow*`, `TUNE.shieldPause`, `TUNE.factory*`: power-up strength.
