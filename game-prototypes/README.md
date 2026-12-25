@@ -1,7 +1,7 @@
 # Game prototypes
 
 Four playable ideas for the next game after [Knock Off](../knock-off/README.md). All are one-thumb phone games
-with endless numbered levels and ad slots. The plan is to pick one and build it out.
+with endless numbered levels and ad slots. **Short Fuse was picked** and is being built in [`short-fuse/`](../short-fuse/README.md).
 
 | Game | You | The catch | Rewarded ad |
 | --- | --- | --- | --- |
