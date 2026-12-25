@@ -63,8 +63,8 @@
       if (t < rise) { const k = 1 - Math.pow(1 - t / rise, 2), py = lerp(H + 20, y, k); if (!s.up) { s.up = 1; SFX.whoosh(); } for (let i = 0; i < 5; i++) D.circle(g, x + Math.sin(t * 30 + i) * 1.5, py + i * 9, 5 - i, i ? '#ffb52e' : '#fff6cf'); continue; }
       if (!s.p) { s.p = D.pattern(S.use.fireworks); SFX.boom(); buzz(15); }
       const u = t - rise, R = 135 * s.big, grow = 1 - Math.exp(-u * 4.5);
-      if (u < 0.12) D.circle(g, x, y, 90 * (1 - u / 0.12), '#ffffffa0');
-      g.globalAlpha = clamp(0.3 - u * 0.4, 0, 1); D.circle(g, x, y, R * 1.15 * grow, s.c); g.globalAlpha = 1;
+      const glow = (r, c, k) => { if (k <= 0 || r <= 0) return; const e = g.createRadialGradient(x, y, 0, x, y, r); e.addColorStop(0, c); e.addColorStop(1, c + '00'); g.globalAlpha = k; g.fillStyle = e; g.fillRect(x - r, y - r, r * 2, r * 2); g.globalAlpha = 1; };
+      glow(R * 1.5, s.c, 0.55 - u * 0.5); glow(80, '#ffffff', 1 - u / 0.18);
       for (const p of s.p) { const a = clamp(1.25 - u / (p.slow || 1), 0, 1); if (!a) continue; const fall = 30 * (p.fall || 1) * u * u; const q0 = 1 - Math.exp(-Math.max(0, u - 0.09) * 4.5), px = x + p.vx * R * grow, py = y + p.vy * R * grow + fall; g.globalAlpha = a * 0.6; g.beginPath(); g.moveTo(x + p.vx * R * q0, y + p.vy * R * q0 + fall * 0.8); g.lineTo(px, py); g.strokeStyle = s.c; g.lineWidth = 4; g.lineCap = 'round'; g.stroke(); g.globalAlpha = a; D.circle(g, px, py, 5.2 * (0.45 + a * 0.55), p.white ? '#fff' : s.c); D.circle(g, px, py, 2.2 * a, '#fff'); } g.globalAlpha = 1;
     }
   }
